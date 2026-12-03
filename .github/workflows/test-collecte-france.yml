@@ -1,0 +1,179 @@
+name: Test collecte Sports France
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  collecte:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Installer Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Installer les outils
+        run: pip install requests beautifulsoup4 feedparser
+      - name: Collecter les donnees France V1
+        run: |
+          python <<'PY'
+          import json
+          import re
+          from concurrent.futures import ThreadPoolExecutor
+          from datetime import datetime, timedelta, timezone
+          from email.utils import parsedate_to_datetime
+          from pathlib import Path
+          from zoneinfo import ZoneInfo
+          from urllib.parse import urljoin
+          import requests
+          import feedparser
+          from bs4 import BeautifulSoup
+
+          now = datetime.now(ZoneInfo('Europe/Paris'))
+          cutoff = now - timedelta(hours=48)
+          headers = {'User-Agent': 'SportsFrancePodcast/1.0 (personal sports digest)', 'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.5'}
+          # Pages publiques : le test permet de verifier si leur contenu est accessible sans JavaScript.
+          sources = [
+           ('Rugby XV - resultats', 'https://www.rugbyrama.fr/resultats-rugby/'),
+           ('Pro D2 - LNR', 'https://prod2.lnr.fr/actualites/toutes'),
+           ('Nationale - FFR', 'https://monclubhouse.ffr.fr/nationales/nationale'),
+           ('Nationale - calendrier', 'https://lerugby.com/competition/nationale/calendrier-resultats'),
+           ('Castres Olympique', 'https://castres-olympique.com/'),
+           ('Rugby XIII - federation', 'https://www.ffr13.fr/'),
+           ('Dragons Catalans', 'https://catalansdragons.com/'),
+           ('Toulouse Olympique XIII', 'https://www.to13.com/'),
+           ('Ligue Magnus', 'https://liguemagnus.com/calendrier-resultats/'),
+           ('Ligue Magnus - actualites', 'https://liguemagnus.com/'),
+           ('Coupe de France hockey', 'https://www.hockeyfrance.com/competitions/coupe-de-france/coupe-de-france-masculine/calendrier-et-resultats/'),
+           ('Belougas', 'https://belougas.fr/'),
+           ('Betclic Elite', 'https://www.basketfr.com/competitions/betclic-elite'),
+           ('Euroligue', 'https://www.basketfr.com/competitions/euroleague'),
+           ('MSB', 'https://msb.fr/'),
+           ('Handball - LNH', 'https://www.lnh.fr/matchs/calendrier'),
+           ('Fenix Toulouse', 'https://www.fenix-toulouse.fr/'),
+           ('Biathlon - IBU', 'https://www.biathlonworld.com/fr/results'),
+           ('Biathlon - calendrier', 'https://www.biathlonworld.com/fr/calendar'),
+           ('Perrine Laffont - FIS', 'https://www.fis-ski.com/DB/general/athlete-biography.html?competitorid=186114&sector=FS'),
+          ]
+          season_start = now.year if now.month >= 7 else now.year - 1
+          sources.append(('Super XIII - calendrier', f'https://treizemondial.fr/calendrier-et-resultats-super-xiii-{season_start}-{season_start+1}/'))
+          # Recherches RSS complementaires. Aucun compte ou jeton supplementaire.
+          queries = [
+           ('Top 14 et Pro D2', 'rugby ("Top 14" OR "Pro D2")'),
+           ('Coupes Europe rugby', 'rugby ("Champions Cup" OR "Challenge Cup")'),
+           ('Castres', '"Castres Olympique" rugby'),
+           ('Albi et Narbonne XV', '("SC Albi" OR "SCA rugby" OR "RC Narbonne" OR "RC Narbonnais") rugby'),
+           ('Equipe France XV', 'rugby ("XV de France" OR "équipe de France féminine")'),
+           ('Super XIII', 'rugby ("Super XIII" OR "Élite 1" OR "Elite 1")'),
+           ('Dragons Catalans', '"Dragons Catalans" rugby'),
+           ('Toulouse XIII', '"Toulouse Olympique" rugby'),
+           ('France XIII', '"équipe de France" "rugby à XIII"'),
+           ('Magnus et coupe de France', 'hockey glace ("Ligue Magnus" OR "Coupe de France")'),
+           ('Belougas', '("Bélougas" OR "Belougas" OR "Toulouse-Blagnac") hockey glace'),
+           ('France hockey', 'hockey glace ("équipe de France" OR "les Bleus")'),
+           ('Basket', 'basket ("Betclic Élite" OR "Euroligue" OR "EuroLeague")'),
+           ('MSB', 'basket ("Le Mans Sarthe Basket" OR "MSB")'),
+           ('France basket', 'basket "équipe de France"'),
+           ('Handball', 'handball ("Starligue" OR "Ligue des champions" OR "European League" OR "Ligue féminine")'),
+           ('Fenix Toulouse', 'handball ("Fenix Toulouse" OR "FENIX" Toulouse)'),
+           ('France handball', 'handball "équipe de France"'),
+           ('Cyclisme', 'cyclisme (résultats OR course OR coureurs français OR transfert)'),
+           ('Biathlon', 'biathlon (France OR français OR françaises OR résultats)'),
+           ('Sports hiver', '(ski OR snowboard OR "ski de fond" OR "saut à ski" OR "ski alpin") (France OR français OR résultats)'),
+           ('Perrine Laffont', '"Perrine Laffont"'),
+           ('Matthieu Duclos', '("Matthieu Duclos" OR "Matthieu Letho Duclos" OR "Mathieu Duclos") MMA'),
+           ('Hugo Deux', '"Hugo Deux" MMA'),
+           ('Benoit Saint Denis', '("Benoît Saint Denis" OR "Benoit Saint Denis") MMA'),
+           ('Ciryl Gane', '"Ciryl Gane" MMA'),
+          ]
+
+          def clean(x):
+              return re.sub(r'\s+', ' ', x or '').strip()
+
+          def page(item):
+              name, url = item
+              result = {'source': name, 'url': url, 'type': 'page'}
+              try:
+                  r = requests.get(url, headers=headers, timeout=(10, 22))
+                  r.raise_for_status()
+                  soup = BeautifulSoup(r.content, 'html.parser')
+                  for tag in soup(['script','style','noscript','svg','nav','footer','header','aside']):
+                      tag.decompose()
+                  root = soup.find('main') or soup.body or soup
+                  lines = [clean(x) for x in root.stripped_strings if clean(x)]
+                  # Conserver les lignes distinctes et leur ordre pour associer date, equipe et score.
+                  text = '\n'.join(lines)
+                  result.update(status='a_verifier' if len(text) >= 300 else 'contenu_insuffisant', caracteres=len(text), extrait=text[:45000], tronque=len(text)>45000)
+                  result['indices_scores'] = len(re.findall(r'\b\d{1,3}\s*[-–—]\s*\d{1,3}\b', text))
+                  result['indices_dates'] = len(re.findall(r'\b\d{1,2}[ /.-](?:\d{1,2}|janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre)\b', text, re.I))
+              except Exception as e:
+                  result.update(status='erreur', erreur=str(e)[:400])
+              return result
+
+          def news(item):
+              name, q = item
+              url = 'https://news.google.com/rss/search'
+              result = {'source': name, 'type': 'rss_actualites', 'requete': q}
+              try:
+                  r = requests.get(url, params={'q':q+' when:2d','hl':'fr','gl':'FR','ceid':'FR:fr'},headers=headers,timeout=(10,22))
+                  r.raise_for_status()
+                  result['url'] = r.url
+                  feed = feedparser.parse(r.content)
+                  if feed.bozo and not feed.entries:
+                      raise ValueError('Flux RSS illisible')
+                  if not feed.version and not feed.entries:
+                      raise ValueError('Reponse non RSS')
+                  articles = []
+                  seen = set()
+                  for entry in feed.entries:
+                      try:
+                          date = parsedate_to_datetime(entry.get('published',''))
+                          if date.tzinfo is None:
+                              date = date.replace(tzinfo=timezone.utc)
+                      except (TypeError, ValueError, OverflowError):
+                          continue
+                      if not cutoff <= date <= now + timedelta(minutes=5):
+                          continue
+                      title = clean(entry.get('title',''))
+                      key = title.casefold()
+                      if not title or key in seen:
+                          continue
+                      seen.add(key)
+                      articles.append({'titre':title,'publication':date.astimezone(now.tzinfo).isoformat(),'media':entry.get('source',{}).get('title',''),'lien':entry.get('link','')})
+                  articles.sort(key=lambda a:a['publication'], reverse=True)
+                  result.update(status='ok', nombre_recent=len(articles), articles=articles[:12])
+              except Exception as e:
+                  result.update(status='erreur', erreur=str(e)[:400])
+              return result
+
+          with ThreadPoolExecutor(max_workers=5) as pool:
+              pages = list(pool.map(page, sources))
+              actualites = list(pool.map(news, queries))
+
+          report = [f'TEST COLLECTE FRANCE V1 - {now:%d/%m/%Y %H:%M}', 'Un contenu accessible ne garantit pas des scores complets ou a jour.', '', 'PAGES DE RESULTATS ET CLUBS']
+          for p in pages:
+              report.append(f"{p['source']} : {p['status']} | {p.get('caracteres',0)} caracteres | {p.get('indices_scores',0)} indices de scores | {p.get('indices_dates',0)} indices de dates")
+              if p.get('erreur'): report.append('  '+p['erreur'])
+          report.extend(['','ACTUALITES RSS - PUBLICATIONS DES 48 DERNIERES HEURES'])
+          for n in actualites:
+              report.append(f"{n['source']} : {n['status']} | {n.get('nombre_recent',0)} titres recents")
+              if n.get('erreur'): report.append('  '+n['erreur'])
+              for a in n.get('articles',[])[:2]: report.append('  '+a['publication']+' | '+a['titre'])
+          Path('rapport-france.txt').write_text('\n'.join(report)+'\n',encoding='utf-8')
+          Path('donnees-france.json').write_text(json.dumps({'collecte':now.isoformat(),'pages':pages,'actualites':actualites},ensure_ascii=False,indent=2),encoding='utf-8')
+          print('\n'.join(report), flush=True)
+          if not any(p.get('caracteres',0)>=300 for p in pages) and not any(n.get('status')=='ok' for n in actualites):
+              raise SystemExit('Aucune source accessible : voir le rapport.')
+          PY
+      - name: Enregistrer les fichiers de test
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Collecte-Sports-France
+          path: |
+            rapport-france.txt
+            donnees-france.json
+          retention-days: 7
