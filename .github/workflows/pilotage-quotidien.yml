@@ -1,0 +1,114 @@
+name: Pilotage quotidien Sports France
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 6 * * *'
+      timezone: 'Europe/Paris'
+    - cron: '7 7 * * *'
+      timezone: 'Europe/Paris'
+    - cron: '37 7 * * *'
+      timezone: 'Europe/Paris'
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: pilotage-reveil-sports-france
+  cancel-in-progress: false
+
+jobs:
+  verifier:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - name: Verifier le podcast du jour et relancer si necessaire
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          python3 <<'PY'
+          import os, json, subprocess, time
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          from urllib.request import urlopen
+          import xml.etree.ElementTree as ET
+
+          paris = ZoneInfo('Europe/Paris')
+          now = datetime.now(paris)
+          day = now.date().isoformat()
+          print('Date et heure de Paris :', now.isoformat(), flush=True)
+          repo = os.environ['REPO']
+          owner, name = repo.split('/')
+          url = f'https://{owner.lower()}.github.io/{name}/feed.xml'
+          gen_workflow = 'test-podcast-france-v2.yml'
+          pub_workflow = 'publication-podcast.yml'
+
+          def published():
+              try:
+                  with urlopen(url, timeout=15) as response:
+                      feed = ET.fromstring(response.read())
+                  return any(item.findtext('guid') == 'reveil-sports-france-'+day
+                             and item.find('enclosure') is not None
+                             for item in feed.findall('./channel/item'))
+              except (OSError, ET.ParseError) as e:
+                  print('Flux non verifiable :', type(e).__name__, flush=True)
+                  return False
+
+          def runs(workflow):
+              data = subprocess.check_output(['gh','run','list','--repo',repo,'--workflow',workflow,'--branch','main','--limit','50','--json','databaseId,status,conclusion,createdAt'], text=True)
+              return [r for r in json.loads(data) if datetime.fromisoformat(r['createdAt'].replace('Z','+00:00')).astimezone(paris).date().isoformat() == day]
+
+          def dispatch(workflow):
+              subprocess.run(['gh','workflow','run',workflow,'--repo',repo,'--ref','main'],check=True)
+
+          def decision(generation, publication):
+              if any(r['status'] != 'completed' for r in generation+publication):
+                  return 'wait'
+              if any(r['conclusion'] == 'success' for r in generation):
+                  return 'publish'
+              return 'generate'
+
+          # Le test du flux precede toute demande de generation.
+          # Une seule tentative de generation et de publication par pilotage.
+          # On laisse le declenchement workflow_run agir avant une relance explicite.
+          generated = False
+          republished = False
+          grace_until = 0
+          deadline = time.monotonic() + 46*60
+          while time.monotonic() < deadline:
+              if published():
+                  print('Episode du jour deja publie : aucun nouvel appel Gemini.', flush=True)
+                  break
+              generation = runs(gen_workflow)
+              publication = runs(pub_workflow)
+              action = decision(generation, publication)
+              if action == 'wait':
+                  if any(r['status'] != 'completed' for r in generation):
+                      grace_until = time.monotonic() + 90
+              elif action == 'publish':
+                  if time.monotonic() >= grace_until:
+                      if republished:
+                          print('Publication non visible apres relance : prochain horaire de secours.', flush=True)
+                          raise SystemExit(1)
+                      print('Audio deja genere : lancement de la publication uniquement.', flush=True)
+                      dispatch(pub_workflow)
+                      republished = True
+                      grace_until = time.monotonic() + 120
+              elif action == 'generate':
+                  if generated:
+                      if time.monotonic() >= grace_until:
+                          print('Generation non reussie : prochain horaire de secours.', flush=True)
+                          raise SystemExit(1)
+                  else:
+                      print('Aucun audio reussi aujourd hui : lancement de la generation.', flush=True)
+                      dispatch(gen_workflow)
+                      generated = True
+                      grace_until = time.monotonic() + 90
+              time.sleep(30)
+          else:
+              print('Episode non visible avant la fin du controle.', flush=True)
+              raise SystemExit(1)
+          PY
