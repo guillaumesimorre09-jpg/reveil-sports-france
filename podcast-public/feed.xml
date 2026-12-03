@@ -1,0 +1,30 @@
+<?xml version='1.0' encoding='utf-8'?>
+<rss xmlns:atom="http://www.w3.org/2005/Atom" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" version="2.0">
+  <channel>
+    <title>Le Réveil Sports France</title>
+    <link>https://guillaumesimorre09-jpg.github.io/reveil-sports-france/</link>
+    <description>Journal quotidien en français : rugby à XV et à XIII, hockey sur glace, basketball, handball, cyclisme, biathlon, sports d’hiver et MMA. Résultats, actualités et rendez-vous des clubs et sportifs favoris. Narration par une voix de synthèse.</description>
+    <language>fr-fr</language>
+    <lastBuildDate>Thu, 03 Dec 2026 15:07:12 GMT</lastBuildDate>
+    <atom:link href="https://guillaumesimorre09-jpg.github.io/reveil-sports-france/feed.xml" rel="self" type="application/rss+xml" />
+    <itunes:author>Le Réveil Sports France</itunes:author>
+    <itunes:explicit>false</itunes:explicit>
+    <itunes:image href="https://guillaumesimorre09-jpg.github.io/reveil-sports-france/cover.jpg" />
+    <itunes:category text="Sports" />
+    <itunes:block>yes</itunes:block>
+    <image>
+      <url>https://guillaumesimorre09-jpg.github.io/reveil-sports-france/cover.jpg</url>
+      <title>Le Réveil Sports France</title>
+      <link>https://guillaumesimorre09-jpg.github.io/reveil-sports-france/</link>
+    </image>
+    <item>
+      <title>Le Réveil Sports France — 03/12/2026</title>
+      <description>Le journal des sports français du jour.</description>
+      <pubDate>Thu, 03 Dec 2026 16:05:38 +0100</pubDate>
+      <guid isPermaLink="false">reveil-sports-france-2026-12-03</guid>
+      <enclosure url="https://guillaumesimorre09-jpg.github.io/reveil-sports-france/episodes/2026-12-03.mp3" length="1172204" type="audio/mpeg" />
+      <itunes:duration>98</itunes:duration>
+      <itunes:explicit>false</itunes:explicit>
+    </item>
+  </channel>
+</rss>
