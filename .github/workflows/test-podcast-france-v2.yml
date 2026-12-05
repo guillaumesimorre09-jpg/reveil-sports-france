@@ -454,6 +454,23 @@ jobs:
                               if i<1 or i+2>=len(lines) or not isteam(line,club): continue
                               if re.fullmatch(r'\d{1,2}',lines[i-1]) and all(x.isdigit() for x in lines[i+1:i+3]) and int(lines[i+2])>0:
                                   addrank(club,league,int(lines[i-1]),p,int(lines[i+1]),stamp=stamp)
+                  if n=='Fenix - classement presse':
+                      # Le site sépare les noms des équipes et leurs statistiques.
+                      # Vérifier le classement général complet et les huit colonnes.
+                      for i,line in enumerate(lines):
+                          if line!='Classement' or i+33>=len(lines): continue
+                          names=[]
+                          j=i+1
+                          while j+1<len(lines) and lines[j]==str(len(names)+1)+'.':
+                              names.append(lines[j+1]); j+=2
+                          if len(names)!=16 or lines[j:j+9]!=['Général','Pts.','J','G','N','P','p.','c.','Diff.']: continue
+                          vals=lines[j+9:j+9+8*len(names)]
+                          if len(vals)!=8*len(names) or not all(re.fullmatch(r'-?\d+',v) for v in vals): continue
+                          rows=[list(map(int,vals[k:k+8])) for k in range(0,len(vals),8)]
+                          if not all(jj>0 and jj==g+nn+pp and pts==2*g+nn and pf-pa==diff for pts,jj,g,nn,pp,pf,pa,diff in rows): continue
+                          for k,team in enumerate(names):
+                              if isteam(team,'Fenix Toulouse'):
+                                  addrank('Fenix Toulouse','StarLigue',k+1,p,rows[k][0],stamp=stamp)
                   if n=='Betclic Elite':
                       for i,line in enumerate(lines):
                           if i>=1 and i+3<len(lines) and isteam(line,'MSB') and all(x.isdigit() for x in [lines[i-1]]+lines[i+1:i+4]):
@@ -485,7 +502,11 @@ jobs:
                               d=date_on_line(line,[yesterday]); continue
                           if d!=yesterday or not 0<i<len(lines)-1: continue
                           m=re.fullmatch(r'(\d{1,2})\s*[-–—]\s*(\d{1,2})(?:\s+(?:a\.p\.|t\.a\.b\.|après prol\.))?',line,re.I)
-                          if m: add(lines[i-1],lines[i+1],m[1],m[2])
+                          if m:
+                              j=i+1
+                              while j<len(lines) and re.fullmatch(r'\s*(?:\([^)]*\)|a\.p\.|t\.a\.b\.)\s*',lines[j],re.I):
+                                  j+=1
+                              if j<len(lines): add(lines[i-1],lines[j],m[1],m[2])
                   if n in ('Ligue Magnus - actualites','Magnus - articles presse'):
                       for recap in p.get('recaps',[]):
                           tx=recap['texte']; rows=tx.splitlines()
@@ -670,19 +691,29 @@ jobs:
               for club,league in keys:
                   r=next((r for r in ranks if (r['club'],r['competition'])==(club,league)),None)
                   f=next((f for f in fixtures if (f['club'],f['sport'])==(club,league)),None)
-                  # Hors saison : ne pas répéter tous les jours une échéance distante de plus de deux semaines.
-                  # L'échéance reste dans le rapport; rappel le lundi et lorsqu'elle approche.
-                  if f and (datetime.fromisoformat(f['date']).date()-today).days>14 and today.weekday()!=0: f=None
                   part=''
+                  names={'Castres':'Castres','MSB':'Le Mans','Bélougas':'Les Bélougas','Narbonne':'Narbonne','Albi':'Albi','Réserve du Toulouse Olympique':'La réserve du Toulouse Olympique','Fenix Toulouse':'Le Fenix Toulouse','Dragons Catalans':'Les Dragons Catalans','Toulouse Olympique':'Le Toulouse Olympique'}
+                  name=names.get(club,club)
+                  plural=club in ('Bélougas','Dragons Catalans')
                   if r:
                       rang='1re place' if r['rang']==1 else str(r['rang'])+'e place'
-                      part=f'{club} occupe la {rang} en {league}'
+                      verb=('occupent' if plural else 'occupe') if len(out)%2==0 else ('sont' if plural else 'est')
+                      part=f'{name} {verb} '+('la ' if verb in ('occupent','occupe') else 'à la ')+f'{rang} en {league}'
                       if r['points'] is not None: part+=f", avec {r['points']} points"
                       if r['precision']: part+=', avec '+r['precision']
                       part+='.'
                   if f:
-                      date=('entre le '+datetext(f['date'])+' et le '+datetext(f['date_fin'])) if f.get('date_fin') else 'le '+datetext(f['date'])
-                      part+=(' ' if part else '')+f"{'Prochain rendez-vous : ' if part else ''}{f['match']}, {date}{clock(f)}."
+                      d=datetime.fromisoformat(f['date']).date()
+                      date=('entre le '+datetext(f['date'])+' et le '+datetext(f['date_fin'])) if f.get('date_fin') else ('aujourd’hui' if d==today else ('demain' if d==today+timedelta(days=1) else 'le '+datetext(f['date'])))
+                      teams=f['match'].split(' contre ',1)
+                      if len(teams)==2 and sum(isteam(t,club) for t in teams)==1:
+                          opponent=next(t for t in teams if not isteam(t,club))
+                          subject=('Ils' if plural else 'Il') if part else name
+                          if club=='Réserve du Toulouse Olympique' and part: subject='Elle'
+                          verb='affronteront' if plural else 'affrontera'
+                          part+=(' ' if part else '')+f'{subject} {verb} {opponent} {date}{clock(f)}.'
+                      else:
+                          part+=(' ' if part else '')+f"{f['match']}, {date}{clock(f)}."
                   if part: out.append(part)
               return 'Un point sur vos clubs favoris. '+' '.join(out) if out else ''
           if __name__=='__main__':
