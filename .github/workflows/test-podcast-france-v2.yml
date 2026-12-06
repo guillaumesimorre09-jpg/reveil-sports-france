@@ -241,6 +241,37 @@ jobs:
                   result.update(status='erreur', erreur=str(e)[:400])
               return result
 
+          def biathlon_courses():
+              base='https://biathlon-info.de/ergebnisse/'
+              day=(now-timedelta(days=1)).date()
+              stamp=day.strftime('%d.%m.%Y')
+              out=[]
+              try:
+                  rr=requests.get(base,headers=headers,timeout=(8,15)); rr.raise_for_status()
+                  soup=BeautifulSoup(rr.content,'html.parser')
+                  links={urljoin(base,a['href']) for a in soup.find_all('a',href=True)
+                         if clean(a.get_text(' ',strip=True)).startswith(stamp+' ·') and 'rennen=' in a['href']}
+                  for link in sorted(links)[:8]:
+                      try:
+                          rr=requests.get(link,headers=headers,timeout=(8,15)); rr.raise_for_status()
+                          ss=BeautifulSoup(rr.content,'html.parser')
+                          for h in ss.find_all('h2'):
+                              label=clean(h.get_text(' ',strip=True))
+                              if not label.startswith(stamp+' ·'): continue
+                              table=h.find_next('table')
+                              if not table: continue
+                              rows=[]
+                              for tr in table.find_all('tr'):
+                                  cells=[clean(c.get_text(' ',strip=True)) for c in tr.find_all('td')]
+                                  if len(cells)>=4 and cells[0].isdigit():
+                                      rows.append({'rang':int(cells[0]),'nom':cells[1],'nation':cells[2].split()[-1] if cells[2] else '', 'temps':cells[3]})
+                              if len(rows)>=3 and [r['rang'] for r in rows[:3]]==[1,2,3]:
+                                  out.append({'date':str(day),'course':label,'rows':rows,'source':link})
+                                  break
+                      except Exception as e: print('Biathlon course :',type(e).__name__)
+              except Exception as e: print('Biathlon source :',type(e).__name__)
+              return out
+
           def news(item):
               name, q = item
               url = 'https://news.google.com/rss/search'
@@ -281,17 +312,20 @@ jobs:
               pages = list(pool.map(page, sources))
               actualites = list(pool.map(news, queries))
 
+          biathlon=biathlon_courses()
           report = [f'TEST COLLECTE FRANCE V1 - {now:%d/%m/%Y %H:%M}', 'Un contenu accessible ne garantit pas des scores complets ou a jour.', '', 'PAGES DE RESULTATS ET CLUBS']
           for p in pages:
               report.append(f"{p['source']} : {p['status']} | {p.get('caracteres',0)} caracteres | {p.get('indices_scores',0)} indices de scores | {p.get('indices_dates',0)} indices de dates")
               if p.get('erreur'): report.append('  '+p['erreur'])
+          report.extend(['','BIATHLON - COURSES DATEES DE LA VEILLE : '+str(len(biathlon))])
+          for c in biathlon: report.append(c['course']+' | '+c['source'])
           report.extend(['','ACTUALITES RSS - PUBLICATIONS DES 48 DERNIERES HEURES'])
           for n in actualites:
               report.append(f"{n['source']} : {n['status']} | {n.get('nombre_recent',0)} titres recents")
               if n.get('erreur'): report.append('  '+n['erreur'])
               for a in n.get('articles',[])[:2]: report.append('  '+a['publication']+' | '+a['titre'])
           Path('rapport-france.txt').write_text('\n'.join(report)+'\n',encoding='utf-8')
-          Path('donnees-france.json').write_text(json.dumps({'collecte':now.isoformat(),'pages':pages,'actualites':actualites},ensure_ascii=False,indent=2),encoding='utf-8')
+          Path('donnees-france.json').write_text(json.dumps({'collecte':now.isoformat(),'pages':pages,'actualites':actualites,'biathlon_courses':biathlon},ensure_ascii=False,indent=2),encoding='utf-8')
           print('\n'.join(report), flush=True)
           if not any(p.get('caracteres',0)>=300 for p in pages) and not any(n.get('status')=='ok' for n in actualites):
               raise SystemExit('Aucune source accessible : voir le rapport.')
@@ -850,7 +884,12 @@ jobs:
                   if not m:
                       if score not in out: out.append(score)
                       continue
-                  league,h,a,v,b=m.groups(); k=(league,tuple(sorted([keyteam(h),keyteam(v)])))
+                  league,h,a,v,b=m.groups()
+                  if league=='Rugby à XIII, Super XIII' and any(isteam(t,'Toulouse Olympique') or reserve_news(t) or 'broncos' in norm(t) for t in (h,v)): continue
+                  def match_key(t):
+                      if 'betclic' in norm(league) and isteam(t,'MSB'): return 'le mans'
+                      return keyteam(t)
+                  k=(league,tuple(sorted([match_key(h),match_key(v)])))
                   if k not in seen: out.append(score); seen.add(k)
               return out
           def matchs_du_jour(fixtures, today):
@@ -915,6 +954,7 @@ jobs:
               out=[]; seen=set()
               def add(league,h,a,clock,p):
                   if not h or not a or keyteam(h)==keyteam(a): return
+                  if 'super xiii' in norm(league) and any(isteam(t,'Toulouse Olympique') or reserve_news(t) or 'broncos' in norm(t) for t in (h,a)): return
                   k=(famille_fr(league),tuple(sorted((top_key(h) if league=='Top 14' else keyteam(h),top_key(a) if league=='Top 14' else keyteam(a)))))
                   if k in seen: return
                   seen.add(k);out.append({'sport':league,'date':str(today),'match':h+' contre '+a,'horaire_source':clock,'source':p['url']})
@@ -968,6 +1008,8 @@ jobs:
 
           def news_eligible(a, now, theme):
               title=a.get('titre',''); n=norm(title); day=now.date(); yesterday=day-timedelta(days=1)
+              if norm(a.get('media',''))=='rugby transferts': return False
+              if theme.startswith('Biathlon') and not re.search(r'biathlon|hochfilzen|poursuite|relais|sprint|mass.start',n): return False
               # Recent publication is not proof of a recent event. Reject old years, retrospectives and all match/standing claims from general headlines.
               years=[int(x) for x in re.findall(r'(?<!\d)20\d{2}(?!\d)',n)]
               if any(y<yesterday.year for y in years): return False
@@ -1075,7 +1117,7 @@ jobs:
               fights=imavov_fights(raw,yesterday)
               ranks=[r for r in ranks if r['competition']!='Top 14' and rank_after_match(r,results,fights)]
               fixtures=agenda_general(raw,today,club_fixtures)
-              return {'date':str(today),'date_resultats':str(yesterday),'titres_recents':news,'extraits_a_verifier':pages,'scores_clubs_identifies':results,'prochains_matchs_clubs':fixtures,'classements_clubs':ranks,'combats_imavov':fights,'classement_top14':top14,'agenda_international':inter_agenda,'classements_internationaux':inter_ranks}
+              return {'date':str(today),'date_resultats':str(yesterday),'titres_recents':news,'extraits_a_verifier':pages,'scores_clubs_identifies':results,'prochains_matchs_clubs':fixtures,'classements_clubs':ranks,'combats_imavov':fights,'classement_top14':top14,'agenda_international':inter_agenda,'classements_internationaux':inter_ranks,'biathlon_courses':[c for c in raw.get('biathlon_courses',[]) if c.get('date')==str(yesterday)]}
 
           def scores_radio(scores):
               # Conserver les scores sources, mais les lire comme un flash radio.
@@ -1308,6 +1350,22 @@ jobs:
                           s['favoris_radio']+=f" Aujourd’hui, en {m['competition']}, {m['domicile']} affronte {m['exterieur']}."
                       s['agenda_international']=data.get('agenda_international',[])
                       s['classements_internationaux']=data.get('classements_internationaux',[])
+                  if k=='hiver':
+                      courses=[]
+                      seen_courses=set()
+                      for c in data.get('biathlon_courses',[]):
+                          if c.get('date')!=data['date_resultats'] or c['course'] in seen_courses: continue
+                          parts=c['course'].split(' · ')
+                          if len(parts)!=3: continue
+                          label=parts[2]
+                          for de,fr in [('Sprintwettkampf','sprint'),('Verfolgungswettkampf','poursuite'),('Einzelwettkampf','individuel'),('Massenstart Wettkampf','mass start'),('Staffel','relais'),('Frauen','féminin'),('Männer','masculin')]:
+                              label=label.replace(de,fr)
+                          if re.search(r'wettkampf|frauen|männer|staffel',label,re.I): continue
+                          selected=[r for r in c['rows'] if r['rang']<=3 or (r['rang']<=10 and r['nation']=='FRA')]
+                          if not selected: continue
+                          seen_courses.add(c['course'])
+                          courses.append('À '+parts[1].replace('Biathlon Stadium ','')+', '+label+' : '+', '.join(f"{r['rang']}{'er' if r['rang']==1 else 'e'}, {r['nom']}" for r in selected)+'.')
+                      if courses: s['scores_radio']=' '.join(['En biathlon,']+courses)
                   if k=='mma':
                       for fight in data.get('combats_imavov',[]):
                           phrase=f"Nassourdine Imavov : {fight['resultat']} face à {fight['adversaire']} lors de son combat de la veille."
