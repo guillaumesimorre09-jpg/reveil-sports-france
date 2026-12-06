@@ -32,6 +32,7 @@ jobs:
           from zoneinfo import ZoneInfo
           from urllib.parse import urljoin
           import requests
+          import time
           import feedparser
           from bs4 import BeautifulSoup
 
@@ -173,12 +174,23 @@ jobs:
           def clean(x):
               return re.sub(r'\s+', ' ', x or '').strip()
 
+          def get_page(url):
+              # Reessayer les coupures réseau et erreurs serveur, sans contourner les refus d'accès.
+              for attempt in range(3):
+                  try:
+                      r=requests.get(url,headers=headers,timeout=(8,18))
+                      r.raise_for_status()
+                      return r
+                  except requests.RequestException as e:
+                      status=getattr(getattr(e,'response',None),'status_code',None)
+                      if attempt==2 or (status is not None and status not in (408,429,500,502,503,504)): raise
+                      time.sleep(2*(attempt+1))
+
           def page(item):
               name, url = item
               result = {'source': name, 'url': url, 'type': 'page'}
               try:
-                  r = requests.get(url, headers=headers, timeout=(10, 22))
-                  r.raise_for_status()
+                  r = get_page(url)
                   soup = BeautifulSoup(r.content, 'html.parser')
                   # Conserver les cellules des tableaux de classement, sans aplatir les colonnes.
                   result['titre_page']=clean(soup.title.get_text(' ',strip=True)) if soup.title else ''
@@ -311,6 +323,13 @@ jobs:
           with ThreadPoolExecutor(max_workers=5) as pool:
               pages = list(pool.map(page, sources))
               actualites = list(pool.map(news, queries))
+          # Même format éditorial, domaine de secours indépendant en cas de panne.
+          for i,p in enumerate(pages):
+              if p['source']=='Starligue - scores dates' and p.get('status')!='a_verifier':
+                  fallback=page((p['source'],'https://www.estrepublicain.fr/sport/calendrier-resultats/handball/national-starligue'))
+                  if fallback.get('status')=='a_verifier':
+                      fallback['source_secours']=True
+                      pages[i]=fallback
 
           biathlon=biathlon_courses()
           report = [f'TEST COLLECTE FRANCE V1 - {now:%d/%m/%Y %H:%M}', 'Un contenu accessible ne garantit pas des scores complets ou a jour.', '', 'PAGES DE RESULTATS ET CLUBS']
@@ -982,6 +1001,16 @@ jobs:
                       for i,line in enumerate(lines):
                           if re.match(r'^(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\b',norm(line)): d=date_explicite(line,today)
                           if d and 0<i<len(lines)-1 and re.fullmatch(r'\d{1,2}\s*[h:]\s*\d{2}',line): add('Handball, StarLigue' if n.startswith('Starligue') else 'Hockey, Magnus',lines[i-1],lines[i+1],line,p)
+                  if n=='Magnus - calendrier secondaire' and season_ok(p,today):
+                      # Date abrégée, saison vérifiée, une date par rencontre (pas une plage de journée).
+                      for i,line in enumerate(lines):
+                          if i+3>=len(lines) or not re.fullmatch(r'(?:lun|mar|mer|jeu|ven|sam|dim)\.\s+\d{1,2}\s+[a-z]+\.',norm(line)): continue
+                          # date_on_line ne reconnaît que les jours en toutes lettres.
+                          full={'lun':'lundi','mar':'mardi','mer':'mercredi','jeu':'jeudi','ven':'vendredi','sam':'samedi','dim':'dimanche'}
+                          date_line=full[norm(line)[:3]]+norm(line)[4:]
+                          if date_on_line(date_line,[today])!=today: continue
+                          if re.fullmatch(r'\d{1,2}\s*[h:]\s*\d{2}',lines[i+2]):
+                              add('Hockey, Magnus',lines[i+1],lines[i+3],lines[i+2],p)
                   if n in ('Super XIII - calendrier','Elite 2 XIII - calendrier') and season_ok(p,today):
                       d=False
                       for i,line in enumerate(lines):
@@ -1009,6 +1038,7 @@ jobs:
           def news_eligible(a, now, theme):
               title=a.get('titre',''); n=norm(title); day=now.date(); yesterday=day-timedelta(days=1)
               if norm(a.get('media',''))=='rugby transferts': return False
+              if re.search(r'\b(?:grand changement|grande annonce|tres grande annonce)\b',n): return False
               if theme.startswith('Biathlon') and not re.search(r'biathlon|hochfilzen|poursuite|relais|sprint|mass.start',n): return False
               # Recent publication is not proof of a recent event. Reject old years, retrospectives and all match/standing claims from general headlines.
               years=[int(x) for x in re.findall(r'(?<!\d)20\d{2}(?!\d)',n)]
@@ -1317,6 +1347,12 @@ jobs:
               if any(x in n for x in ('rugby','top 14','pro d2','nationale','castres','albi','narbonne','champions cup','challenge cup','xv')): return 'rugby15'
               return 'autres'
 
+          def biathlon_nom(nom):
+              words=nom.split(); i=0
+              while i<len(words)-1 and words[i].isupper(): i+=1
+              if not i: return nom
+              return ' '.join(words[i:]+[w.title() for w in words[:i]])
+
           def sections_fr(data):
               labels={'rugby15':'Place au rugby à quinze','rugby13':'Sur les terrains de rugby à treize','hockey':'Sur les patinoires','basket':'Du côté du basket','handball':'Place au handball','hiver':'Sur la neige','cyclisme':'Sur les routes du cyclisme','mma':'Dans l’actualité du MMA','footus':'Place au football américain français','autres':'Dans le reste de l’actualité sportive'}
               fav={'rugby15':['Castres','Albi','Narbonne','XV de France'],'rugby13':['Dragons Catalans','Toulouse Olympique','France XIII','Albi Tigers XIII','Réalmont XIII'],'hockey':['Bélougas','équipe de France'],'basket':['MSB','équipe de France'],'handball':['Fenix Toulouse','équipe de France'],'hiver':['Perrine Laffont','biathlètes français'],'cyclisme':['coureurs français'],'mma':['Matthieu Duclos','Hugo Deux','Benoît Saint Denis','Ciryl Gane','Nassourdine Imavov'],'footus':['Ours de Toulouse','Paris Musketeers']}
@@ -1364,8 +1400,14 @@ jobs:
                           selected=[r for r in c['rows'] if r['rang']<=3 or (r['rang']<=10 and r['nation']=='FRA')]
                           if not selected: continue
                           seen_courses.add(c['course'])
-                          courses.append('À '+parts[1].replace('Biathlon Stadium ','')+', '+label+' : '+', '.join(f"{r['rang']}{'er' if r['rang']==1 else 'e'}, {r['nom']}" for r in selected)+'.')
-                      if courses: s['scores_radio']=' '.join(['En biathlon,']+courses)
+                          label=label.replace('12.5','12,5')
+                          m=re.fullmatch(r'(\d+(?:,\d+)?) km (.+?) (masculin|féminin)',label)
+                          if m: label=f"{m[2]} {'masculine' if m[3]=='masculin' and m[2]=='poursuite' else 'féminine' if m[3]=='féminin' and m[2]=='poursuite' else m[3]} de {m[1]} kilomètres"
+                          names=[biathlon_nom(r['nom']) for r in selected]
+                          podium=f"{names[0]} remporte la course devant {names[1]} et {names[2]}."
+                          autres=' '.join(f"{name} termine à la {r['rang']}e place." for r,name in zip(selected[3:],names[3:]))
+                          courses.append('À '+parts[1].replace('Biathlon Stadium ','')+', '+label+' : '+podium+(' '+autres if autres else ''))
+                      if courses: s['scores_radio']=' '.join(['Place au biathlon.']+courses)
                   if k=='mma':
                       for fight in data.get('combats_imavov',[]):
                           phrase=f"Nassourdine Imavov : {fight['resultat']} face à {fight['adversaire']} lors de son combat de la veille."
@@ -1391,7 +1433,7 @@ jobs:
               d=datetime.fromisoformat(data['date'])
               intro=f'Bonjour et bienvenue dans Le Réveil Sports France du {d.day} '+MONTHS[d.month-1].replace('fevrier','février').replace('aout','août').replace('decembre','décembre')+f' {d.year}.'
               texte,audit=assembler_sections(sections,commentaires,paires,intro)
-              Path('controle-editorial-france.json').write_text(json.dumps({'mode':mode,'rubriques':audit,'mots':len(texte.split()),'classements_sans_date_source':[r['club'] for r in data['classements_clubs'] if not re.search(r'\d{1,2}/\d{1,2}',r.get('mise_a_jour_source',''))]},ensure_ascii=False,indent=2),encoding='utf-8')
+              Path('controle-editorial-france.json').write_text(json.dumps({'mode':mode,'rubriques':audit,'mots':len(texte.split()),'courses_biathlon':len(data.get('biathlon_courses',[])),'classement_top14_equipes':len(data.get('classement_top14',[])),'sources_en_erreur':[p['source'] for p in raw['pages'] if p.get('status')=='erreur'],'classements_sans_date_source':[r['club'] for r in data['classements_clubs'] if not re.search(r'\d{1,2}/\d{1,2}',r.get('mise_a_jour_source',''))]},ensure_ascii=False,indent=2),encoding='utf-8')
               Path('journal-france.txt').write_text(texte,encoding='utf-8')
               Path('mode-redaction.txt').write_text(mode+'\n',encoding='utf-8')
               for tentative in range(3):
