@@ -284,6 +284,79 @@ jobs:
               except Exception as e: print('Biathlon source :',type(e).__name__)
               return out
 
+          def biathlon_agenda():
+              # The venue pages publish start times in German time (same as Paris).
+              base='https://biathlon-info.de/orte/'
+              out=[]; seen=set(); stamp=now.strftime('%d.%m.%Y')
+              try:
+                  soup=BeautifulSoup(get_page(base).content,'html.parser')
+                  links={urljoin(base,a['href']) for a in soup.find_all('a',href=True) if re.search(r'/weltcup/[^/?#]+/?$',a['href'])}
+                  def read(link):
+                      rows=[]
+                      try:
+                          ss=BeautifulSoup(get_page(link).content,'html.parser')
+                          venue=clean(ss.h1.get_text(' ',strip=True)) if ss.h1 else ''
+                          for table in ss.find_all('table'):
+                              header=clean(table.get_text(' ',strip=True))
+                              if 'Wettkampf' not in header or 'MEZ' not in header: continue
+                              for tr in table.find_all('tr'):
+                                  c=[clean(x.get_text(' ',strip=True)) for x in tr.find_all('td')]
+                                  if len(c)<3 or c[0]!=stamp: continue
+                                  m=re.fullmatch(r'(\d{1,2}:\d{2}) Uhr',c[1])
+                                  if m: rows.append({'date':str(now.date()),'lieu':venue,'heure':m[1],'course':c[2],'source':link})
+                      except Exception as e: print('Agenda biathlon :',type(e).__name__)
+                      return rows
+                  with ThreadPoolExecutor(max_workers=5) as pool:
+                      for rows in pool.map(read,sorted(links)[:24]):
+                          for r in rows:
+                              k=(r['heure'],r['course'])
+                              if k not in seen: out.append(r); seen.add(k)
+              except Exception as e: print('Calendrier biathlon :',type(e).__name__)
+              return sorted(out,key=lambda r:r['heure'])
+
+          def collect_mma():
+              # ESPN event date and final fight status, not publication date of a headline.
+              day=now.date(); previous=day-timedelta(days=1)
+              url='https://site.api.espn.com/apis/site/v2/sports/mma/ufc/scoreboard?dates='+previous.strftime('%Y%m%d')+'-'+day.strftime('%Y%m%d')+'&limit=100'
+              try:
+                  obj=get_page(url).json()
+                  if not isinstance(obj.get('events'),list): raise ValueError('events manquants')
+                  return {'status':'ok','url':url,'events':obj['events']}
+              except Exception as e: return {'status':'erreur','url':url,'events':[],'erreur':str(e)[:200]}
+
+          def mma_secours():
+              # Source indépendante : page de combat et date de l'événement, jamais un simple titre RSS.
+              base='https://www.ufcalendar.com/ufc/results'
+              day=now.date()-timedelta(days=1)
+              stamp=f"{day.strftime('%B')} {day.day}, {day.year}"
+              out=[]; seen=set()
+              slugs=('matthieu-duclos','matthieu-letho-duclos','mathieu-duclos','hugo-deux','benoit-saint-denis','ciryl-gane','nassourdine-imavov')
+              try:
+                  soup=BeautifulSoup(get_page(base).content,'html.parser')
+                  links=list(dict.fromkeys(urljoin(base,a['href']) for a in soup.find_all('a',href=True) if re.fullmatch(r'/events/[^/?#]+/?',a['href'])))[:4]
+                  for link in links:
+                      try:
+                          ss=BeautifulSoup(get_page(link).content,'html.parser')
+                          if stamp not in clean(ss.get_text(' ',strip=True)): continue
+                          path=link.rstrip('/')+'/'
+                          fights={urljoin(link,a['href']) for a in ss.find_all('a',href=True) if urljoin(link,a['href']).startswith(path) and any(x in a['href'].lower() for x in slugs) and '-vs-' in a['href']}
+                          for f in sorted(fights)[:10]:
+                              try:
+                                  fs=BeautifulSoup(get_page(f).content,'html.parser')
+                                  for para in fs.find_all('p'):
+                                      t=clean(para.get_text(' ',strip=True))
+                                      if stamp not in t or ' held ' not in t: continue
+                                      m=re.match(r"^([\wÀ-ÿ .’'\-]{2,70}) defeated ([\wÀ-ÿ .’'\-]{2,70}) by ([\wÀ-ÿ ()\-]{2,70}) in round \d+",t,re.I)
+                                      if not m: continue
+                                      k=(m[1],m[2])
+                                      if k not in seen:
+                                          out.append({'date':str(day),'winner':m[1],'loser':m[2],'method':m[3],'source':f}); seen.add(k)
+                                      break
+                              except Exception as e: print('Combat secours :',type(e).__name__)
+                      except Exception as e: print('Carte secours :',type(e).__name__)
+              except Exception as e: print('MMA secours :',type(e).__name__)
+              return out
+
           def news(item):
               name, q = item
               url = 'https://news.google.com/rss/search'
@@ -315,7 +388,7 @@ jobs:
                       seen.add(key)
                       articles.append({'titre':title,'publication':date.astimezone(now.tzinfo).isoformat(),'media':entry.get('source',{}).get('title',''),'lien':entry.get('link','')})
                   articles.sort(key=lambda a:a['publication'], reverse=True)
-                  result.update(status='ok', nombre_recent=len(articles), articles=articles[:12])
+                  result.update(status='ok', nombre_recent=len(articles), articles=articles[:30])
               except Exception as e:
                   result.update(status='erreur', erreur=str(e)[:400])
               return result
@@ -332,19 +405,23 @@ jobs:
                       pages[i]=fallback
 
           biathlon=biathlon_courses()
+          agenda_biathlon=biathlon_agenda()
+          mma=collect_mma()
+          mma['secours']=mma_secours()
           report = [f'TEST COLLECTE FRANCE V1 - {now:%d/%m/%Y %H:%M}', 'Un contenu accessible ne garantit pas des scores complets ou a jour.', '', 'PAGES DE RESULTATS ET CLUBS']
           for p in pages:
               report.append(f"{p['source']} : {p['status']} | {p.get('caracteres',0)} caracteres | {p.get('indices_scores',0)} indices de scores | {p.get('indices_dates',0)} indices de dates")
               if p.get('erreur'): report.append('  '+p['erreur'])
           report.extend(['','BIATHLON - COURSES DATEES DE LA VEILLE : '+str(len(biathlon))])
           for c in biathlon: report.append(c['course']+' | '+c['source'])
+          report.extend(['','AGENDA BIATHLON : '+str(len(agenda_biathlon)),json.dumps(agenda_biathlon,ensure_ascii=False),'UFC ESPN : '+mma['status'],'MMA source secours : '+str(len(mma['secours']))])
           report.extend(['','ACTUALITES RSS - PUBLICATIONS DES 48 DERNIERES HEURES'])
           for n in actualites:
               report.append(f"{n['source']} : {n['status']} | {n.get('nombre_recent',0)} titres recents")
               if n.get('erreur'): report.append('  '+n['erreur'])
               for a in n.get('articles',[])[:2]: report.append('  '+a['publication']+' | '+a['titre'])
           Path('rapport-france.txt').write_text('\n'.join(report)+'\n',encoding='utf-8')
-          Path('donnees-france.json').write_text(json.dumps({'collecte':now.isoformat(),'pages':pages,'actualites':actualites,'biathlon_courses':biathlon},ensure_ascii=False,indent=2),encoding='utf-8')
+          Path('donnees-france.json').write_text(json.dumps({'collecte':now.isoformat(),'pages':pages,'actualites':actualites,'biathlon_courses':biathlon,'agenda_biathlon':agenda_biathlon,'mma_ufc':mma},ensure_ascii=False,indent=2),encoding='utf-8')
           print('\n'.join(report), flush=True)
           if not any(p.get('caracteres',0)>=300 for p in pages) and not any(n.get('status')=='ok' for n in actualites):
               raise SystemExit('Aucune source accessible : voir le rapport.')
@@ -850,7 +927,7 @@ jobs:
                           if i>=1 and i+3<len(lines) and isteam(line,'MSB') and all(x.isdigit() for x in [lines[i-1]]+lines[i+1:i+4]):
                               j,v,defeat=map(int,lines[i+1:i+4]);
                               if j>0 and v+defeat==j: addrank('MSB','Betclic Élite',int(lines[i-1]),p,extra=f'{v} victoires en {j} matchs')
-                  if n=='D2 - Hockey Archives':
+                  if n=='D2 - Hockey Archives' and season_ok(p,today):
                       for line in lines:
                           m=re.fullmatch(r'(\d{1,2})\s+Toulouse-Blagnac\s+(\d+)\**\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+-\d+\s+[+-]?\d+',line)
                           if m: addrank('Bélougas','Division 2 de hockey',m[1],p,int(m[2]))
@@ -1017,8 +1094,11 @@ jobs:
                           t=norm(line)
                           if t.startswith('journee'): d=False
                           if re.match(r'^(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\b',t): d=date_explicite(line,today) and ' ou ' not in t
-                          if d and t=='a venir' and 0<i<len(lines)-1:
-                              if n.startswith('Super') or any(isteam(x,'Réalmont XIII') for x in (lines[i-1],lines[i+1])): add('Rugby à XIII, '+('Super XIII' if n.startswith('Super') else 'Élite 2'),lines[i-1],lines[i+1],'',p)
+                          if d and (t=='a venir' or re.fullmatch(r'\d{1,2}\s*[h:]\s*\d{2}',t)) and 0<i<len(lines)-1:
+                              j=i+1
+                              if norm(lines[j])=='details': j+=1
+                              if j>=len(lines) or norm(lines[j]).startswith('journee'): continue
+                              if n.startswith('Super') or any(isteam(x,'Réalmont XIII') for x in (lines[i-1],lines[j])): add('Rugby à XIII, '+('Super XIII' if n.startswith('Super') else 'Élite 2'),lines[i-1],lines[j],line if t!='a venir' else '',p)
               # Retain today's verified favourite fixtures if not already present; no old or ambiguous date.
               for f in existing:
                   if f['date']!=str(today): continue
@@ -1032,29 +1112,82 @@ jobs:
                   m=re.fullmatch(r'(.+?) : (.+?) (\d{1,3}), (.+?) (\d{1,3})\.',x)
                   if not m or famille_fr(m[1])!=famille_fr(r['competition']): continue
                   if r['club']=='Toulouse Olympique' and 'super league' not in norm(m[1]): continue
+                  if r['club']=='Bélougas' and m[1]=='Hockey, D2' and any(keyteam(t)=='toulouse' for t in (m[2],m[4])): return True
                   if r['club'] in FAV and any(isteam(t,r['club']) for t in (m[2],m[4])): return True
               return False
 
           def news_eligible(a, now, theme):
               title=a.get('titre',''); n=norm(title); day=now.date(); yesterday=day-timedelta(days=1)
-              if norm(a.get('media',''))=='rugby transferts': return False
+              if norm(a.get('media',''))=='rugby transferts' or theme in ('Castres - score','RC Narbonne - score'): return False
               if re.search(r'\b(?:grand changement|grande annonce|tres grande annonce)\b',n): return False
               if theme.startswith('Biathlon') and not re.search(r'biathlon|hochfilzen|poursuite|relais|sprint|mass.start',n): return False
+              family=famille_fr(theme)
+              if re.search(r'\b(kendo|formule 1|isack hadjar|red bull|meteo|billets|programme tv)\b',n): return False
+              if family=='mma' and (not re.search(r'duclos|hugo deux|saint.denis|ciryl gane|imavov',n) or re.search(r'\b(leak\w*|rumeur\w*|pourrait|pressenti\w*)\b',n)): return False
+              # Concrete new announcements can mention a future fight or a match without being an old result.
+              announcement=bool(re.search(r'\b(recrut\w*|prolong\w*|signe\w*|bless\w*|forfait\w*|suspend\w*|suspension|demission\w*|licenci\w*|nomm\w*|selection\w*|sponsor\w*|deces|est decede|contrat|operation|opere|retour a l.entrainement)\b',n))
               # Recent publication is not proof of a recent event. Reject old years, retrospectives and all match/standing claims from general headlines.
               years=[int(x) for x in re.findall(r'(?<!\d)20\d{2}(?!\d)',n)]
               if any(y<yesterday.year for y in years): return False
-              if re.search(r'\b\d{1,2}\s+(?:janv\w*|fevr\w*|mars|avril|mai|juin|juillet|aout|sept\w*|oct\w*|nov\w*|dec\w*)\b',n) and date_on_line(title,[yesterday,day]) is None: return False
+              if re.search(r'\b\d{1,2}\s+(?:janv\w*|fevr\w*|mars|avril|mai|juin|juillet|aout|sept\w*|oct\w*|nov\w*|dec\w*)\b',n) and date_on_line(title,[yesterday,day]) is None:
+                  if not (family=='mma' and re.search(r'\b(officialis\w*|confirm\w*)\b',n) and any(date_on_line(title,[day+timedelta(days=i)]) for i in range(1,181))): return False
               if re.search(r'\b(?:avant.hier|la semaine derniere|le mois dernier|l.annee derniere)\b',n): return False
               if re.search(r'\b(retrospective|archives?|il y a|souvenir|historique|replay|rediffusion|best of|palmares|ancienne saison|l.an dernier|retour sur|en images|a l.epoque)\b',n): return False
               if re.search(r'\b(classement|pronostics?|programme|calendrier|en direct|matchs?|matches|rencontres?|avant.match|affronte|recevra|jouera|s.impose|s.incline|bat|victoire|defaite|score|resultats?|resume|bilan|journee|podium|remporte|medaille|termine|elimine|qualifie|combat)\b',n):
                   # Only dated results in disciplines without structured scores (winter sports, cycling, MMA); never reuse a Friday result on Sunday.
+                  if (announcement or (family=='mma' and re.search(r'\b(officialis\w*|confirm\w*)\b',n))) and not re.search(r'\b(classement|score|resultats?|resume|victoire|defaite|bat|s.impose|s.incline|remporte|podium|replay)\b',n): return True
                   if famille_fr(theme) not in ('hiver','cyclisme','mma') or not date_explicite(title,yesterday): return False
                   if re.search(r'\b(classement|programme|calendrier|affronte|jouera|pronostic|en direct)\b',n): return False
                   return True
               if 'toulouse olympique' in n or theme=='Toulouse XIII':
                   if 'super league' in n and day.month in (11,12,1): return False
               # Prefer new, concrete announcements; no generic profiles or speculative articles.
-              return bool(re.search(r'\b(annonce|officialise|confirme|recrute|signe|prolonge|transfert|blessure|blesse|forfait|suspendu|suspension|demission|licencie|nomme|selection|devoile|quitte|recrutement)\w*\b',n))
+              return announcement or bool(re.search(r'\b(annonce|officialise|confirme|recrute|signe|prolonge|transfert|blessure|blesse|forfait|suspendu|suspension|demission|licencie|nomme|selection|devoile|quitte|recrutement)\w*\b',n))
+
+          MMA_FAV={'Matthieu Duclos':('matthieu duclos','matthieu letho duclos','matthieu lutho duclos','mathieu duclos'),'Hugo Deux':('hugo deux',),'Benoît Saint Denis':('benoit saint denis',),'Ciryl Gane':('ciryl gane',),'Nassourdine Imavov':('nassourdine imavov',)}
+          def mma_favorite(name):
+              return next((k for k,v in MMA_FAV.items() if keyteam(name) in v),None)
+          def mma_method(s):
+              n=norm(s)
+              for pat,fr in [('unanim|u-dec','par décision unanime'),('split|s-dec','par décision partagée'),('majority|m-dec','par décision majoritaire'),(r'submission|\bsub\b','par soumission'),('tko|technical knockout','par KO technique'),(r'\bko\b|knockout','par KO'),('decision','par décision')]:
+                  if re.search(pat,n): return fr
+              return ''
+          def mma_structured(raw,today):
+              out=[]; agenda=[]; seen=set(); yesterday=today-timedelta(days=1)
+              for ev in raw.get('mma_ufc',{}).get('events',[]):
+                  try:
+                      dt=datetime.fromisoformat(ev['date'].replace('Z','+00:00')).astimezone(ZoneInfo('Europe/Paris'))
+                      d=(dt-timedelta(hours=6)).date()
+                  except (KeyError,ValueError,TypeError): continue
+                  for c in ev.get('competitions',[]):
+                      st=(c.get('status') or {}).get('type') or {}; fs=c.get('competitors') or []
+                      if len(fs)!=2: continue
+                      names=[(x.get('athlete') or {}).get('displayName') or (x.get('athlete') or {}).get('fullName') or '' for x in fs]
+                      if not all(names): continue
+                      desc=' '.join(str(st.get(k) or '') for k in ('name','description','detail','shortDetail'))
+                      if re.search(r'cancel|postpon',desc,re.I): continue
+                      key=tuple(sorted(keyteam(x) for x in names))
+                      if key in seen: continue
+                      winners=[i for i,x in enumerate(fs) if x.get('winner') is True]
+                      for i,name in enumerate(names):
+                          fav=mma_favorite(name)
+                          if not fav: continue
+                          if d==yesterday and st.get('completed') is True:
+                              result='victoire' if winners==[i] else 'défaite' if winners==[1-i] else 'match nul' if 'draw' in desc.lower() else 'combat sans décision' if 'no contest' in desc.lower() else ''
+                              if not result: continue
+                              method=c.get('result') or {}; method=(method.get('displayName') or method.get('name') or '') if isinstance(method,dict) else str(method)
+                              out.append({'date':str(d),'combattant':fav,'adversaire':names[1-i],'resultat':result,'methode':mma_method(method+' '+desc),'source':'ESPN UFC'})
+                              seen.add(key)
+                          elif d==today and st.get('completed') is not True and st.get('state')=='pre':
+                              agenda.append({'date':str(d),'combattant':fav,'adversaire':names[1-i]}); seen.add(key)
+              # Merge only confirmed fallback results for a favourite not already covered.
+              for b in raw.get('mma_ufc',{}).get('secours',[]):
+                  if b.get('date')!=str(yesterday): continue
+                  for side,other,result in (('winner','loser','victoire'),('loser','winner','défaite')):
+                      fav=mma_favorite(b.get(side,''))
+                      if not fav or not b.get(other) or any(x['combattant']==fav for x in out): continue
+                      out.append({'date':str(yesterday),'combattant':fav,'adversaire':b[other],'resultat':result,'methode':mma_method(b.get('method','')),'source':b.get('source','UFCalendar')})
+              return out,agenda
 
           def compact(raw):
               now=datetime.fromisoformat(raw['collecte'])
@@ -1145,9 +1278,11 @@ jobs:
               rounds={m['round'] for m in official if m['round'] is not None}
               top14=top_table(raw,yesterday,official,next(iter(rounds)) if len(rounds)==1 else None)
               fights=imavov_fights(raw,yesterday)
+              mma_fights,mma_agenda=mma_structured(raw,today)
+              if not fights: fights=[x for x in mma_fights if x['combattant']=='Nassourdine Imavov']
               ranks=[r for r in ranks if r['competition']!='Top 14' and rank_after_match(r,results,fights)]
               fixtures=agenda_general(raw,today,club_fixtures)
-              return {'date':str(today),'date_resultats':str(yesterday),'titres_recents':news,'extraits_a_verifier':pages,'scores_clubs_identifies':results,'prochains_matchs_clubs':fixtures,'classements_clubs':ranks,'combats_imavov':fights,'classement_top14':top14,'agenda_international':inter_agenda,'classements_internationaux':inter_ranks,'biathlon_courses':[c for c in raw.get('biathlon_courses',[]) if c.get('date')==str(yesterday)]}
+              return {'date':str(today),'date_resultats':str(yesterday),'titres_recents':news,'extraits_a_verifier':pages,'scores_clubs_identifies':results,'prochains_matchs_clubs':fixtures,'classements_clubs':ranks,'combats_imavov':fights,'combats_mma':mma_fights,'agenda_mma':mma_agenda,'agenda_biathlon':[r for r in raw.get('agenda_biathlon',[]) if r.get('date')==str(today)],'classement_top14':top14,'agenda_international':inter_agenda,'classements_internationaux':inter_ranks,'biathlon_courses':[c for c in raw.get('biathlon_courses',[]) if c.get('date')==str(yesterday)]}
 
           def scores_radio(scores):
               # Conserver les scores sources, mais les lire comme un flash radio.
@@ -1288,7 +1423,7 @@ jobs:
           def choisir_chroniques(client, sections, modeles):
               # Gemini selects source IDs only. It cannot manufacture a sporting fact or score.
               items={k:[{'id':i,'titre':a['titre'],'media':a['media']} for i,a in enumerate(s['actualites'])] for k,s in sections.items()}
-              prompt="Sélectionne les actualités sportives concrètes et nouvelles de chaque rubrique. Réponds uniquement en JSON : chaque clé est une rubrique, chaque valeur une liste de 0 à 4 identifiants entiers fournis. Écarte les doublons, les anciens événements, les anciens résultats, les avant-matchs, les classements et les sujets non liés au sport. Ne sélectionne pas deux titres parlant du même fait. Priorité aux favoris. Aucun texte libre."
+              prompt="Sélectionne les actualités sportives concrètes et nouvelles de chaque rubrique. Réponds uniquement en JSON : chaque clé est une rubrique, chaque valeur une liste de 0 à 4 identifiants entiers fournis. Écarte les doublons, les anciens événements, les anciens résultats, les avant-matchs, les classements et les sujets non liés au sport. Ne sélectionne pas deux titres parlant du même fait. Priorité aux favoris et aux annonces concrètes (contrats, sélections, blessures, décès). Ne supprime pas une nouvelle pertinente simplement parce que la rubrique contient déjà des scores. Aucun texte libre."
               for modele in modeles:
                   try:
                       res=client.models.generate_content(model=modele,contents=prompt+json.dumps(items,ensure_ascii=False))
@@ -1307,7 +1442,7 @@ jobs:
                   except Exception as exc: print('Sélection indisponible :',type(exc).__name__,flush=True)
               return {},'secours-structure'
 
-          def assembler_sections(sections, commentaires, paires, introduction, limite=850):
+          def assembler_sections(sections, commentaires, paires, introduction, limite=1150):
               # Les scores et favoris ne sont jamais tronqués pour faire de la place aux nouvelles.
               bases=sum(len((s['scores_radio']+' '+s['favoris_radio']).split()) for s in sections.values())
               budget=max(0,limite-bases-len(introduction.split())-12)
@@ -1328,7 +1463,7 @@ jobs:
                       # Les textes de scores ont déjà leur transition. Pour les autres, transition unique.
                       if not core: core=s['transition']+'.'
                       blocs.append(' '.join(x for x in (core,' '.join(phrases),fav) if x))
-                  audit[key]={'scores':len(s['scores']),'classements':len(s['classements']),'matchs_du_jour':len(s['agenda'])+len(s.get('agenda_international',[])), 'classements_internationaux':len(s.get('classements_internationaux',[])),'actualites_sources':len(s['actualites']),'phrases_retenues':len(phrases),'phrases_ecartees':refus}
+                  audit[key]={'scores':len(s['scores']),'combats_mma':len(s.get('combats_mma',[])),'classements':len(s['classements']),'matchs_du_jour':len(s['agenda'])+len(s.get('agenda_international',[])), 'classements_internationaux':len(s.get('classements_internationaux',[])),'actualites_sources':len(s['actualites']),'phrases_retenues':len(phrases),'phrases_ecartees':refus}
               if len(blocs)==1: raise RuntimeError('Aucune information sportive exploitable : publication suspendue')
               blocs.append('Merci de votre écoute et à bientôt !')
               return '\n\n'.join(blocs),audit
@@ -1408,10 +1543,24 @@ jobs:
                           autres=' '.join(f"{name} termine à la {r['rang']}e place." for r,name in zip(selected[3:],names[3:]))
                           courses.append('À '+parts[1].replace('Biathlon Stadium ','')+', '+label+' : '+podium+(' '+autres if autres else ''))
                       if courses: s['scores_radio']=' '.join(['Place au biathlon.']+courses)
+                      for r in data.get('agenda_biathlon',[]):
+                          label=r['course']
+                          for de,fr in [('Single Mixed Staffel','relais mixte simple'),('Mixed Staffel','relais mixte'),('Staffel','relais'),('Verfolgung','poursuite'),('Einzel','individuel'),('Massenstart','mass start'),('Sprint','sprint'),('Frauen','féminin'),('Männer','masculin')]: label=label.replace(de,fr)
+                          h=r['heure'].split(':'); venue=re.sub(r'^Biathlon-(?:Weltcup|WM)\s+|\s+20\d{2}$','',r['lieu'])
+                          s['favoris_radio']+=f" Aujourd’hui, à {venue}, {label}, à {int(h[0])} heures {h[1]}."
+                      s['agenda']+=data.get('agenda_biathlon',[])
                   if k=='mma':
-                      for fight in data.get('combats_imavov',[]):
-                          phrase=f"Nassourdine Imavov : {fight['resultat']} face à {fight['adversaire']} lors de son combat de la veille."
+                      bouts=data.get('combats_mma',[])
+                      if not any(x['combattant']=='Nassourdine Imavov' for x in bouts): bouts=bouts+[dict(x,combattant='Nassourdine Imavov',methode=mma_method(x.get('methode',''))) for x in data.get('combats_imavov',[])]
+                      for fight in bouts:
+                          method=(' '+fight['methode']) if fight.get('methode') else ''
+                          phrase=f"{fight['combattant']} : {fight['resultat']} face à {fight['adversaire']}{method}."
                           s['scores_radio']+=' '+phrase
+                      for fight in data.get('agenda_mma',[]):
+                          s['favoris_radio']+=f" Aujourd’hui à l’UFC, {fight['combattant']} affronte {fight['adversaire']}."
+                      s['agenda']+=data.get('agenda_mma',[])
+                      s['combats_mma']=bouts
+                      if bouts: s['scores_radio']='Place au MMA. '+s['scores_radio'].strip()
                       s['scores_radio']=s['scores_radio'].strip()
                   out[k]=s
               return out
@@ -1433,7 +1582,7 @@ jobs:
               d=datetime.fromisoformat(data['date'])
               intro=f'Bonjour et bienvenue dans Le Réveil Sports France du {d.day} '+MONTHS[d.month-1].replace('fevrier','février').replace('aout','août').replace('decembre','décembre')+f' {d.year}.'
               texte,audit=assembler_sections(sections,commentaires,paires,intro)
-              Path('controle-editorial-france.json').write_text(json.dumps({'mode':mode,'rubriques':audit,'mots':len(texte.split()),'courses_biathlon':len(data.get('biathlon_courses',[])),'classement_top14_equipes':len(data.get('classement_top14',[])),'sources_en_erreur':[p['source'] for p in raw['pages'] if p.get('status')=='erreur'],'classements_sans_date_source':[r['club'] for r in data['classements_clubs'] if not re.search(r'\d{1,2}/\d{1,2}',r.get('mise_a_jour_source',''))]},ensure_ascii=False,indent=2),encoding='utf-8')
+              Path('controle-editorial-france.json').write_text(json.dumps({'mode':mode,'rubriques':audit,'mots':len(texte.split()),'courses_biathlon':len(data.get('biathlon_courses',[])),'agenda_biathlon':len(data.get('agenda_biathlon',[])),'combats_mma':len(data.get('combats_mma',[])), 'statut_ufc':raw.get('mma_ufc',{}).get('status','non_collecte'),'classement_top14_equipes':len(data.get('classement_top14',[])),'sources_en_erreur':[p['source'] for p in raw['pages'] if p.get('status')=='erreur'],'classements_sans_date_source':[r['club'] for r in data['classements_clubs'] if not re.search(r'\d{1,2}/\d{1,2}',r.get('mise_a_jour_source',''))]},ensure_ascii=False,indent=2),encoding='utf-8')
               Path('journal-france.txt').write_text(texte,encoding='utf-8')
               Path('mode-redaction.txt').write_text(mode+'\n',encoding='utf-8')
               for tentative in range(3):
