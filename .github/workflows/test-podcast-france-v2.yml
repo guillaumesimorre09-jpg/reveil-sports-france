@@ -439,6 +439,12 @@ jobs:
           if not any(p.get('caracteres',0)>=300 for p in pages) and not any(n.get('status')=='ok' for n in actualites):
               raise SystemExit('Aucune source accessible : voir le rapport.')
           PY
+      - name: Restaurer historique editorial France
+        uses: actions/cache/restore@v4
+        with:
+          path: historique-actualites-france.json
+          key: france-actualites-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: france-actualites-v1-
       - name: Rediger et enregistrer avec Charon
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -1131,6 +1137,7 @@ jobs:
 
           def news_eligible(a, now, theme):
               title=a.get('titre',''); n=norm(title); day=now.date(); yesterday=day-timedelta(days=1)
+              if 'horticulture-abadie-pyrenees.com' in norm(a.get('media','')): return False
               if norm(a.get('media',''))=='rugby transferts' or theme in ('Castres - score','RC Narbonne - score'): return False
               if re.search(r'\b(?:grand changement|grande annonce|tres grande annonce)\b',n): return False
               if theme.startswith('Biathlon') and not re.search(r'biathlon|hochfilzen|poursuite|relais|sprint|mass.start',n): return False
@@ -1784,6 +1791,40 @@ jobs:
                           part+=(' ' if part else '')+f"{f['match']}, {date}{clock(f)}."
                   if part: out.append(part)
               return ' '.join(out)
+          def sujet_mots(texte):
+              n=norm(texte)
+              n=re.sub(r'\s+selon\s+.*$', '', n)
+              return set(re.findall(r'[a-z0-9]{3,}',n))-set('avec dans pour selon cette comme plus moins nouveau nouvelle devient devenir annonce annoncee officiel officielle groupe depuis partir sera sont une des les sur par aux fait'.split())
+
+          def sujet_cle(texte):
+              n=norm(texte)
+              if re.search(r'\bcma[ -]+cgm\b',n) and re.search(r'xv de france|quinze de france|ffr|rugby.*bleus',n) and re.search(r'sponsor|partenaire|maillot|partenariat',n):
+                  # Ne pas masquer une rupture, une modification ou une nouvelle étape explicite.
+                  if re.search(r'\b(annule|annulation|resilie|resiliation|modifie|modification|renonce|inaugure|devoile le maillot|premier maillot)\b',n): return ''
+                  return 'cma-cgm-sponsor-xv-france-2027'
+              return ''
+
+          def deja_diffuse(texte, historique, date):
+              mots=sujet_mots(texte); cle=sujet_cle(texte)
+              for r in historique:
+                  if r['date']>=date: continue
+                  if cle and cle==r.get('cle'): return True
+                  anciens=sujet_mots(r['texte'])
+                  # Chiffres différents : possible évolution, ne pas supprimer automatiquement.
+                  if set(re.findall(r'\d+',texte))!=set(re.findall(r'\d+',r['texte'])): continue
+                  if len(mots & anciens)>=5 and len(mots & anciens)/max(1,len(mots | anciens))>=0.78: return True
+              return False
+
+          def historique_charge(date):
+              chemin=Path('historique-actualites-france.json')
+              try: rows=json.loads(chemin.read_text(encoding='utf-8'))
+              except (OSError,ValueError): rows=[]
+              if not isinstance(rows,list): rows=[]
+              # Sujet effectivement présent dans le journal du 6 décembre fourni.
+              rows.append({'date':'2026-12-06','texte':'CMA CGM devient le nouveau sponsor maillot du XV de France','cle':'cma-cgm-sponsor-xv-france-2027'})
+              debut=(datetime.fromisoformat(date)-timedelta(days=30)).date().isoformat()
+              return [r for r in rows if isinstance(r,dict) and isinstance(r.get('texte'),str) and isinstance(r.get('date'),str) and debut<=r['date']<=date]
+
           def choisir_chroniques(client, sections, modeles):
               # Gemini selects and rewrites only the facts explicitly present in an eligible title.
               items={k:[{'id':i,'titre':a['titre'],'media':a['media'],'publication':a['publication']} for i,a in enumerate(s['actualites'])] for k,s in sections.items()}
@@ -1858,6 +1899,8 @@ jobs:
           def biathlon_nom(nom):
               # Les médailles sont des décorations HTML, pas des éléments du nom.
               nom=re.sub(r'[🥇🥈🥉\ufe0f]','',nom).strip()
+              nations={'NORWEGEN':'la Norvège','ITALIEN':'l’Italie','SCHWEDEN':'la Suède','FRANKREICH':'la France','DEUTSCHLAND':'l’Allemagne','FINNLAND':'la Finlande','VEREINIGTE STAATEN':'les États-Unis','POLEN':'la Pologne','SLOWENIEN':'la Slovénie','SCHWEIZ':'la Suisse','ÖSTERREICH':'l’Autriche','TSCHECHIEN':'la Tchéquie','ESTLAND':'l’Estonie'}
+              if nom in nations: return nations[nom]
               words=nom.split(); i=0
               while i<len(words)-1 and words[i].isupper(): i+=1
               if not i: return nom
@@ -1923,18 +1966,18 @@ jobs:
                           parts=c['course'].split(' · ')
                           if len(parts)!=3: continue
                           label=parts[2]
-                          for de,fr in [('Sprintwettkampf','sprint'),('Verfolgungswettkampf','poursuite'),('Einzelwettkampf','individuel'),('Massenstart Wettkampf','mass start'),('Staffel','relais'),('Frauen','féminin'),('Männer','masculin')]:
+                          for de,fr in [('Sprintwettkampf','sprint'),('Verfolgungswettkampf','poursuite'),('Einzelwettkampf','individuel'),('Massenstart Wettkampf','mass start'),('Staffelwettkampf','relais'),('Staffel','relais'),('Frauen','féminin'),('Männer','masculin')]:
                               label=label.replace(de,fr)
                           if re.search(r'wettkampf|frauen|männer|staffel',label,re.I): continue
                           selected=[r for r in c['rows'] if r['rang']<=3 or (r['rang']<=10 and r['nation']=='FRA')]
-                          if not selected: continue
+                          if len(selected)<3: continue
                           seen_courses.add(c['course'])
-                          label=label.replace('12.5','12,5')
+                          label=label.replace('.',',').replace('4x','4 fois ')
                           m=re.fullmatch(r'(\d+(?:,\d+)?) km (.+?) (masculin|féminin)',label)
                           if m: label=f"{m[2]} {'masculine' if m[3]=='masculin' and m[2]=='poursuite' else 'féminine' if m[3]=='féminin' and m[2]=='poursuite' else m[3]} de {m[1]} kilomètres"
                           names=[biathlon_nom(r['nom']) for r in selected]
-                          podium=f"{names[0]} remporte la course devant {names[1]} et {names[2]}."
-                          autres=' '.join(f"{name} termine à la {r['rang']}e place." for r,name in zip(selected[3:],names[3:]))
+                          podium=f"{maj_initial(names[0])} remporte la course devant {names[1]} et {names[2]}."
+                          autres=' '.join(f"{maj_initial(name)} termine à la {r['rang']}e place." for r,name in zip(selected[3:],names[3:]))
                           courses.append('À '+parts[1].replace('Biathlon Stadium ','')+', '+label+' : '+podium+(' '+autres if autres else ''))
                       if courses: s['scores_radio']=' '.join(['Place au biathlon.']+courses)
                       agenda_courses={}
@@ -1972,6 +2015,10 @@ jobs:
               from google import genai
               raw=json.loads(Path('donnees-france.json').read_text(encoding='utf-8'))
               data=compact(raw)
+              historique=historique_charge(data['date'])
+              exclus=[a for a in data['titres_recents'] if deja_diffuse(a['titre'],historique,data['date'])]
+              data['titres_recents']=[a for a in data['titres_recents'] if a not in exclus]
+              data['actualites_deja_diffusees']=exclus
               Path('donnees-compactes-france.json').write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding='utf-8')
               Path('rapport-france.txt').open('a', encoding='utf-8').write('\nSCORES STRUCTURES DE LA VEILLE (non exhaustifs)\n'+'\n'.join(data['scores_clubs_identifies'])+'\n\nCLASSEMENTS ET MATCHS DU JOUR IDENTIFIES PAR LE PARSEUR\n'+json.dumps({'classements':data['classements_clubs'],'leaders_championnats':data.get('leaders_championnats',[]),'reactions_favoris':data.get('reactions_favoris',[]),'classement_top14':data['classement_top14'],'agenda':data['prochains_matchs_clubs'],'agenda_international':data['agenda_international'],'classements_internationaux':data['classements_internationaux']},ensure_ascii=False,indent=2)+'\n')
               print('FRANCE V2 :',len(data['titres_recents']),'titres,',len(data['extraits_a_verifier']),'extraits,',len(data['scores_clubs_identifies']),'scores identifiés',flush=True)
@@ -1984,8 +2031,16 @@ jobs:
               commentaires,mode=choisir_chroniques(client,sections,('gemini-3.8-flash','gemini-3.5-flash-lite'))
               d=datetime.fromisoformat(data['date'])
               intro=f'Bonjour et bienvenue dans Le Réveil Sports France du {d.day} '+MONTHS[d.month-1].replace('fevrier','février').replace('aout','août').replace('decembre','décembre')+f' {d.year}.'
+              commentaires={k:[p for p in v if not deja_diffuse(p,historique,data['date'])] for k,v in commentaires.items()}
               texte,audit=assembler_sections(sections,commentaires,paires,intro)
-              Path('controle-editorial-france.json').write_text(json.dumps({'mode':mode,'rubriques':audit,'leaders_championnats':data.get('leaders_championnats',[]),'reactions_favoris':data.get('reactions_favoris',[]),'mots':len(texte.split()),'courses_biathlon':len(data.get('biathlon_courses',[])),'agenda_biathlon':len(data.get('agenda_biathlon',[])),'combats_mma':len(data.get('combats_mma',[])), 'statut_ufc':raw.get('mma_ufc',{}).get('status','non_collecte'),'classement_top14_equipes':len(data.get('classement_top14',[])),'sources_en_erreur':[p['source'] for p in raw['pages'] if p.get('status')=='erreur'],'classements_fraicheur_verifiee':[r for r in data['classements_clubs'] if r.get('fraicheur_verifiee')],'classements_non_verifies':data.get('classements_non_verifies',[]),'classements_sans_date_source':[r['club'] for r in data['classements_clubs'] if not r.get('fraicheur_verifiee') and not re.search(r'\d{1,2}/\d{1,2}',r.get('mise_a_jour_source',''))]},ensure_ascii=False,indent=2),encoding='utf-8')
+              # Mémoriser seulement les commentaires réellement présents dans le journal final.
+              for k,phrases in commentaires.items():
+                  for phrase in phrases:
+                      if phrase in texte:
+                          historique.append({'date':data['date'],'texte':phrase,'cle':sujet_cle(phrase)})
+              historique=list({(r['date'],r['texte']):r for r in historique}.values())
+              Path('historique-actualites-france.json').write_text(json.dumps(historique,ensure_ascii=False,indent=2),encoding='utf-8')
+              Path('controle-editorial-france.json').write_text(json.dumps({'mode':mode,'actualites_deja_diffusees':exclus,'rubriques':audit,'leaders_championnats':data.get('leaders_championnats',[]),'reactions_favoris':data.get('reactions_favoris',[]),'mots':len(texte.split()),'courses_biathlon':len(data.get('biathlon_courses',[])),'agenda_biathlon':len(data.get('agenda_biathlon',[])),'combats_mma':len(data.get('combats_mma',[])), 'statut_ufc':raw.get('mma_ufc',{}).get('status','non_collecte'),'classement_top14_equipes':len(data.get('classement_top14',[])),'sources_en_erreur':[p['source'] for p in raw['pages'] if p.get('status')=='erreur'],'classements_fraicheur_verifiee':[r for r in data['classements_clubs'] if r.get('fraicheur_verifiee')],'classements_non_verifies':data.get('classements_non_verifies',[]),'classements_sans_date_source':[r['club'] for r in data['classements_clubs'] if not r.get('fraicheur_verifiee') and not re.search(r'\d{1,2}/\d{1,2}',r.get('mise_a_jour_source',''))]},ensure_ascii=False,indent=2),encoding='utf-8')
               Path('journal-france.txt').write_text(texte,encoding='utf-8')
               Path('mode-redaction.txt').write_text(mode+'\n',encoding='utf-8')
               for tentative in range(3):
@@ -2004,6 +2059,12 @@ jobs:
                   Path('episode.mp3').unlink(missing_ok=True)
                   raise RuntimeError('Durée hors limite : pas de publication.')
           PY
+      - name: Sauvegarder historique editorial France
+        if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: historique-actualites-france.json
+          key: france-actualites-v1-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Enregistrer les fichiers de test
         if: always()
         uses: actions/upload-artifact@v4
@@ -2016,5 +2077,6 @@ jobs:
             journal-france.txt
             mode-redaction.txt
             controle-editorial-france.json
+            historique-actualites-france.json
             episode.mp3
           retention-days: 7
