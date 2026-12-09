@@ -5,7 +5,7 @@
     <link>https://guillaumesimorre09-jpg.github.io/reveil-sports-france/</link>
     <description>Journal quotidien en français : rugby à XV et à XIII, hockey sur glace, basketball, handball, cyclisme, biathlon, sports d’hiver et MMA. Résultats, actualités et rendez-vous des clubs et sportifs favoris. Narration par une voix de synthèse.</description>
     <language>fr-fr</language>
-    <lastBuildDate>Tue, 08 Dec 2026 05:34:21 GMT</lastBuildDate>
+    <lastBuildDate>Wed, 09 Dec 2026 05:34:29 GMT</lastBuildDate>
     <atom:link href="https://guillaumesimorre09-jpg.github.io/reveil-sports-france/feed.xml" rel="self" type="application/rss+xml" />
     <itunes:author>Le Réveil Sports France</itunes:author>
     <itunes:explicit>false</itunes:explicit>
@@ -17,6 +17,15 @@
       <title>Le Réveil Sports France</title>
       <link>https://guillaumesimorre09-jpg.github.io/reveil-sports-france/</link>
     </image>
+    <item>
+      <title>Le Réveil Sports France — 09/12/2026</title>
+      <description>Le journal des sports français du jour.</description>
+      <pubDate>Wed, 09 Dec 2026 06:31:16 +0100</pubDate>
+      <guid isPermaLink="false">reveil-sports-france-2026-12-09</guid>
+      <enclosure url="https://guillaumesimorre09-jpg.github.io/reveil-sports-france/episodes/2026-12-09.mp3" length="640268" type="audio/mpeg" />
+      <itunes:duration>53</itunes:duration>
+      <itunes:explicit>false</itunes:explicit>
+    </item>
     <item>
       <title>Le Réveil Sports France — 08/12/2026</title>
       <description>Le journal des sports français du jour.</description>
