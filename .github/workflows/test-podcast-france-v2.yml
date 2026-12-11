@@ -19,11 +19,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Vérifier le dépôt et la version France V12
+      - name: Vérifier le dépôt et la version France V12.1
         env:
           DEPOT_ATTENDU: guillaumesimorre09-jpg/reveil-sports-france
         run: |
-          echo "France V12 | dépôt=$GITHUB_REPOSITORY | commit=$GITHUB_SHA | run=$GITHUB_RUN_ID"
+          echo "France V12.1 | dépôt=$GITHUB_REPOSITORY | commit=$GITHUB_SHA | run=$GITHUB_RUN_ID"
           if [ "$GITHUB_REPOSITORY" != "$DEPOT_ATTENDU" ]; then
             echo "::error::Ce programme France ne doit pas être exécuté dans un autre dépôt."
             exit 1
@@ -245,6 +245,8 @@ jobs:
            ('Paris Musketeers - calendrier','https://www.parismusketeers.com/schedule-stats/schedule'),
            ('Paris Musketeers - classement EFA','https://efafootball.com/standings/'),
            ('Paris Musketeers - saison EFA','https://efafootball.com/schedule/'),
+           ('Lapilus - PFL profil','https://pflmma.com/wt-fighter/taylor-lapilus'),
+           ('Lapilus - PFL Lyon annonce','https://pflmma.com/news/pfl-lyon-full-card-confirmed-for-december-19-at-ldlc-arena'),
            ('Imavov - UFC classement','https://www.ufc.com/rankings'),
            ('Gane - UFC profil','https://www.ufc.com/athlete/ciryl-gane'),
            ('Saint Denis - UFC profil','https://www.ufc.com/athlete/benoit-saint-denis'),
@@ -335,7 +337,9 @@ jobs:
            ('MSB', '("Le Mans Sarthe Basket" OR "MSB") (Leaders Cup OR avant-match OR entraîneur) site:ouest-france.fr'),
            ('Basket - resultats', '("Paris Basketball" OR ASVEL OR "AS Monaco Basket") (Euroligue OR EuroLeague) (victoire OR défaite OR rebonds OR points OR consécutive)'),
            ('Fenix Toulouse', '"Fenix Toulouse" (derby OR avant-match OR composition) site:midilibre.fr'),
-           ('MMA français', '("Nassourdine Imavov" OR "Ciryl Gane" OR "Benoît Saint Denis" OR "Matthieu Duclos" OR "Hugo Deux") (combat OR adversaire OR blessure OR officialisé) (site:lasueur.com OR site:actumma.com OR site:lequipe.fr OR site:rmcsport.bfmtv.com OR site:aresfighting.com)'),
+           ('Taylor Lapilus MMA', '"Taylor Lapilus" (PFL OR MMA OR combat OR MVP)'),
+           ('Taylor Lapilus - presse MMA', '"Taylor Lapilus" (site:pflmma.com OR site:rmcsport.bfmtv.com OR site:lequipe.fr OR site:lasueur.com OR site:actumma.com)'),
+           ('MMA français', '("Nassourdine Imavov" OR "Ciryl Gane" OR "Benoît Saint Denis" OR "Matthieu Duclos" OR "Hugo Deux" OR "Taylor Lapilus") (combat OR adversaire OR blessure OR officialisé) (site:lasueur.com OR site:actumma.com OR site:lequipe.fr OR site:rmcsport.bfmtv.com OR site:aresfighting.com)'),
           ])
           def clean(x):
               return re.sub(r'\s+', ' ', x or '').strip()
@@ -491,10 +495,10 @@ jobs:
               except Exception as e: print('Calendrier biathlon :',type(e).__name__)
               return sorted(out,key=lambda r:r['heure'])
 
-          def collect_mma():
+          def collect_mma(league="ufc", horizon=0):
               # ESPN event date and final fight status, not publication date of a headline.
               day=now.date(); previous=day-timedelta(days=1)
-              url='https://site.api.espn.com/apis/site/v2/sports/mma/ufc/scoreboard?dates='+previous.strftime('%Y%m%d')+'-'+day.strftime('%Y%m%d')+'&limit=100'
+              url='https://site.api.espn.com/apis/site/v2/sports/mma/'+league+'/scoreboard?dates='+previous.strftime('%Y%m%d')+'-'+(day+timedelta(days=horizon)).strftime('%Y%m%d')+'&limit=100'
               try:
                   obj=get_page(url).json()
                   if not isinstance(obj.get('events'),list): raise ValueError('events manquants')
@@ -585,20 +589,21 @@ jobs:
           agenda_biathlon=biathlon_agenda()
           mma=collect_mma()
           mma['secours']=mma_secours()
+          pfl=collect_mma('pfl',2)
           report = [f'TEST COLLECTE FRANCE V1 - {now:%d/%m/%Y %H:%M}', 'Un contenu accessible ne garantit pas des scores complets ou a jour.', '', 'PAGES DE RESULTATS ET CLUBS']
           for p in pages:
               report.append(f"{p['source']} : {p['status']} | {p.get('caracteres',0)} caracteres | {p.get('indices_scores',0)} indices de scores | {p.get('indices_dates',0)} indices de dates")
               if p.get('erreur'): report.append('  '+p['erreur'])
           report.extend(['','BIATHLON - COURSES DATEES DE LA VEILLE : '+str(len(biathlon))])
           for c in biathlon: report.append(c['course']+' | '+c['source'])
-          report.extend(['','AGENDA BIATHLON : '+str(len(agenda_biathlon)),json.dumps(agenda_biathlon,ensure_ascii=False),'UFC ESPN : '+mma['status'],'MMA source secours : '+str(len(mma['secours']))])
+          report.extend(['','AGENDA BIATHLON : '+str(len(agenda_biathlon)),json.dumps(agenda_biathlon,ensure_ascii=False),'UFC ESPN : '+mma['status'],'MMA source secours : '+str(len(mma['secours'])),'PFL ESPN : '+pfl['status']])
           report.extend(['','ACTUALITES RSS - PUBLICATIONS DES 48 DERNIERES HEURES'])
           for n in actualites:
               report.append(f"{n['source']} : {n['status']} | {n.get('nombre_recent',0)} titres recents")
               if n.get('erreur'): report.append('  '+n['erreur'])
               for a in n.get('articles',[])[:2]: report.append('  '+a['publication']+' | '+a['titre'])
           Path('rapport-france.txt').write_text('\n'.join(report)+'\n',encoding='utf-8')
-          Path('donnees-france.json').write_text(json.dumps({'collecte':now.isoformat(),'pages':pages,'actualites':actualites,'biathlon_courses':biathlon,'agenda_biathlon':agenda_biathlon,'mma_ufc':mma},ensure_ascii=False,indent=2),encoding='utf-8')
+          Path('donnees-france.json').write_text(json.dumps({'collecte':now.isoformat(),'pages':pages,'actualites':actualites,'biathlon_courses':biathlon,'agenda_biathlon':agenda_biathlon,'mma_ufc':mma,'mma_pfl':pfl},ensure_ascii=False,indent=2),encoding='utf-8')
           print('\n'.join(report), flush=True)
           if not any(p.get('caracteres',0)>=300 for p in pages) and not any(n.get('status')=='ok' for n in actualites):
               raise SystemExit('Aucune source accessible : voir le rapport.')
@@ -1362,7 +1367,7 @@ jobs:
               if family=='rugby13' and 'benjamin garcia' in n and 'rugby a xiii' in n and 'nationale 2' in n and 'de retour' in n: return True
               if re.search(r'\b(kendo|formule 1|isack hadjar|red bull|meteo|billets|programme tv)\b',n): return False
               if family=='mma' and re.search(r'\b(annonce choc|annonce forte|revelation choc|teasing)\b',n): return False
-              if family=='mma' and (not re.search(r'duclos|hugo deux|saint.denis|ciryl gane|imavov',n) or re.search(r'\b(leak\w*|rumeur\w*|pourrait|pressenti\w*)\b',n)): return False
+              if family=='mma' and (not re.search(r'duclos|hugo deux|saint.denis|ciryl gane|imavov|taylor lapilus',n) or re.search(r'\b(leak\w*|rumeur\w*|pourrait|pressenti\w*)\b',n)): return False
               # Concrete new announcements can mention a future fight or a match without being an old result.
               announcement=bool(re.search(r'\b(recrut\w*|prolong\w*|signe\w*|bless\w*|forfait\w*|suspend\w*|suspension|demission\w*|licenci\w*|nomm\w*|selection\w*|sponsor\w*|deces|est decede|contrat|operation|opere|retour a l.entrainement)\b',n))
               # Recent publication is not proof of a recent event. Reject old years, retrospectives and all match/standing claims from general headlines.
@@ -1383,7 +1388,7 @@ jobs:
               # Prefer new, concrete announcements; no generic profiles or speculative articles.
               return announcement or bool(re.search(r'\b(annonce|officialise|confirme|recrute|signe|prolonge|transfert|blessure|blesse|forfait|suspendu|suspension|demission|licencie|nomme|selection|devoile|quitte|recrutement)\w*\b',n))
 
-          MMA_FAV={'Matthieu Duclos':('matthieu duclos','matthieu letho duclos','matthieu lutho duclos','mathieu duclos'),'Hugo Deux':('hugo deux',),'Benoît Saint Denis':('benoit saint denis',),'Ciryl Gane':('ciryl gane',),'Nassourdine Imavov':('nassourdine imavov',)}
+          MMA_FAV={'Matthieu Duclos':('matthieu duclos','matthieu letho duclos','matthieu lutho duclos','mathieu duclos'),'Hugo Deux':('hugo deux',),'Benoît Saint Denis':('benoit saint denis',),'Ciryl Gane':('ciryl gane',),'Nassourdine Imavov':('nassourdine imavov',),'Taylor Lapilus':('taylor lapilus',)}
           def mma_favorite(name):
               return next((k for k,v in MMA_FAV.items() if keyteam(name) in v),None)
           def mma_method(s):
@@ -1422,12 +1427,14 @@ jobs:
               return int(v) if re.fullmatch(r'[1-5]',v) else None
           def mma_finish_round(method):
               return method in ('par KO','par KO technique','par soumission')
-          def mma_structured(raw,today):
+          def mma_structured(raw,today,league="UFC"):
+              feed=raw.get("mma_"+league.lower(),{})
+              source="ESPN "+league
               out=[]; agenda=[]; seen=set(); yesterday=today-timedelta(days=1)
-              for ev in raw.get('mma_ufc',{}).get('events',[]):
+              for ev in feed.get('events',[]):
                   try:
                       dt=datetime.fromisoformat(ev['date'].replace('Z','+00:00')).astimezone(ZoneInfo('Europe/Paris'))
-                      d=(dt-timedelta(hours=6)).date()
+                      d=dt.date() if league=="PFL" else (dt-timedelta(hours=6)).date()
                   except (KeyError,ValueError,TypeError): continue
                   for c in ev.get('competitions',[]):
                       st=(c.get('status') or {}).get('type') or {}; fs=c.get('competitors') or []
@@ -1447,17 +1454,17 @@ jobs:
                               if not result: continue
                               method=c.get('result') or {}; method=(method.get('displayName') or method.get('name') or '') if isinstance(method,dict) else str(method)
                               method=mma_method(method+' '+desc)
-                              source_method='ESPN UFC' if method else ''
+                              source_method=source if method else ''
                               if method in ('','par décision') and result in ('victoire','défaite'):
                                   inferred=mma_decision_cartes(c)
                                   if inferred:
-                                      method=inferred; source_method='ESPN UFC : trois cartes de juges concordantes'
-                              out.append({'date':str(d),'combattant':fav,'adversaire':names[1-i],'resultat':result,'methode':method,'source_methode':source_method,'round':mma_round((c.get('status') or {}).get('period')),'source':'ESPN UFC'})
+                                      method=inferred; source_method=source+' : trois cartes de juges concordantes'
+                              out.append({'date':str(d),'combattant':fav,'adversaire':names[1-i],'resultat':result,'methode':method,'source_methode':source_method,'round':mma_round((c.get('status') or {}).get('period')),'source':source,'organisation':league})
                               seen.add(key)
-                          elif d==today and st.get('completed') is not True and st.get('state')=='pre':
-                              agenda.append({'date':str(d),'combattant':fav,'adversaire':names[1-i]}); seen.add(key)
+                          elif today<=d<=today+timedelta(days=2 if league=='PFL' else 0) and st.get('completed') is not True and st.get('state')=='pre':
+                              agenda.append({'date':str(d),'combattant':fav,'adversaire':names[1-i],'organisation':league,'source':source}); seen.add(key)
               # Merge only confirmed fallback results for a favourite not already covered.
-              for b in raw.get('mma_ufc',{}).get('secours',[]):
+              for b in feed.get('secours',[]):
                   if b.get('date')!=str(yesterday): continue
                   for side,other,result in (('winner','loser','victoire'),('loser','winner','défaite')):
                       fav=mma_favorite(b.get(side,''))
@@ -1478,8 +1485,28 @@ jobs:
                                   existing['round_conflit']=True
                           continue
                       if any(x['combattant']==fav for x in out): continue
-                      out.append({'date':str(yesterday),'combattant':fav,'adversaire':b[other],'resultat':result,'methode':method,'round':mma_round(b.get('round')),'source':b.get('source','UFCalendar')})
+                      out.append({'date':str(yesterday),'combattant':fav,'adversaire':b[other],'resultat':result,'methode':method,'round':mma_round(b.get('round')),'source':b.get('source','UFCalendar'),'organisation':league})
               return out,agenda
+
+          def lapilus_pfl(raw,today):
+              fights,agenda=mma_structured(raw,today,'PFL')
+              # A dated official announcement only supplements the agenda, never the result.
+              date_carte=datetime(2026,12,19).date()
+              if not fights and not agenda and today<=date_carte<=today+timedelta(days=2):
+                  # A successful structured feed with this event is authoritative, even if the fight was removed.
+                  feed=raw.get('mma_pfl',{})
+                  has_lyon=any('lyon' in norm(str(e.get('name',''))+' '+str(e.get('shortName',''))) for e in feed.get('events',[]))
+                  for p in raw.get('pages',[]):
+                      if has_lyon or p.get('source')!='Lapilus - PFL Lyon annonce' or p.get('status')!='a_verifier': continue
+                      t=norm(p.get('extrait','')+' '+p.get('titre_page',''))
+                      if all(x in t for x in ('december 19','2026','lapilus','mckee','bantamweight world')) and not re.search(r'cancelled|canceled|postponed|withdrawn',t):
+                          agenda.append({'date':str(date_carte),'combattant':'Taylor Lapilus','adversaire':'Mitch McKee','organisation':'PFL','enjeu':'titre mondial des poids coqs','source':p['url'],'annonce_officielle':True})
+                          break
+              # Keep known title context only for the confirmed pairing and date.
+              for a in agenda:
+                  if a['date']==str(date_carte) and a['combattant']=='Taylor Lapilus' and 'mckee' in norm(a['adversaire']):
+                      a['enjeu']='titre mondial des poids coqs'
+              return fights,agenda
 
           def rank_freshness(r,raw,yesterday):
               """Validate the undated table with season results, not with the retrieval timestamp."""
@@ -1905,6 +1932,8 @@ jobs:
               top14=top_table(raw,yesterday,official,next(iter(rounds)) if len(rounds)==1 else None)
               fights=imavov_fights(raw,yesterday)
               mma_fights,mma_agenda=mma_structured(raw,today)
+              pfl_fights,pfl_agenda=lapilus_pfl(raw,today)
+              mma_fights+=pfl_fights; mma_agenda+=pfl_agenda
               if not fights: fights=[x for x in mma_fights if x['combattant']=='Nassourdine Imavov']
               ranks=[r for r in ranks if r['competition']!='Top 14' and (rank_after_match(r,results,fights) or r['club']=='MSB')]
               if not top14: ranks=rangs_corroborees(raw,ranks,today)
@@ -2278,7 +2307,7 @@ jobs:
               if any(x in n for x in ('handball','starligue','fenix')): return 'handball'
               if any(x in n for x in ('biathlon','ski','sports hiver','laffont')): return 'hiver'
               if 'cyclisme' in n: return 'cyclisme'
-              if any(x in n for x in ('mma','duclos','hugo deux','saint denis','gane','imavov')): return 'mma'
+              if any(x in n for x in ('mma','duclos','hugo deux','saint denis','gane','imavov','lapilus','pfl')): return 'mma'
               if any(x in n for x in ('rugby','top 14','pro d2','nationale','castres','albi','narbonne','champions cup','challenge cup','xv')): return 'rugby15'
               return 'autres'
 
@@ -2346,7 +2375,7 @@ jobs:
               return ' '.join(out+vague).strip()
           def sections_fr(data):
               labels={'rugby15':'Place au rugby à quinze','rugby13':'Sur les terrains de rugby à treize','hockey':'Sur les patinoires','basket':'Du côté du basket','handball':'Place au handball','hiver':'Sur la neige','cyclisme':'Sur les routes du cyclisme','mma':'Dans l’actualité du MMA','footus':'Place au football américain français','autres':'Dans le reste de l’actualité sportive'}
-              fav={'rugby15':['Castres','Albi','Narbonne','XV de France'],'rugby13':['Dragons Catalans','Toulouse Olympique','France XIII','Albi Tigers XIII','Réalmont XIII'],'hockey':['Bélougas','équipe de France'],'basket':['MSB','équipe de France'],'handball':['Fenix Toulouse','équipe de France'],'hiver':['Perrine Laffont','biathlètes français'],'cyclisme':['coureurs français'],'mma':['Matthieu Duclos','Hugo Deux','Benoît Saint Denis','Ciryl Gane','Nassourdine Imavov'],'footus':['Ours de Toulouse','Paris Musketeers']}
+              fav={'rugby15':['Castres','Albi','Narbonne','XV de France'],'rugby13':['Dragons Catalans','Toulouse Olympique','France XIII','Albi Tigers XIII','Réalmont XIII'],'hockey':['Bélougas','équipe de France'],'basket':['MSB','équipe de France'],'handball':['Fenix Toulouse','équipe de France'],'hiver':['Perrine Laffont','biathlètes français'],'cyclisme':['coureurs français'],'mma':['Matthieu Duclos','Hugo Deux','Benoît Saint Denis','Ciryl Gane','Nassourdine Imavov','Taylor Lapilus'],'footus':['Ours de Toulouse','Paris Musketeers']}
               out={}
               for k,label in labels.items():
                   scores=[x for x in data['scores_clubs_identifies'] if famille_fr(x.split(' : ',1)[0])==k]
@@ -2421,7 +2450,12 @@ jobs:
 
                           s['scores_radio']+=' '+phrase
                       for fight in data.get('agenda_mma',[]):
-                          s['favoris_radio']+=f" Aujourd’hui à l’UFC, {fight['combattant']} affronte {fight['adversaire']}."
+                          date_fight=datetime.fromisoformat(fight['date']).date()
+                          today_fight=datetime.fromisoformat(data['date']).date()
+                          when='Aujourd’hui' if date_fight==today_fight else 'Demain' if date_fight==today_fight+timedelta(days=1) else f"Le {date_fight.day} {MONTHS[date_fight.month-1]}"
+                          org='au PFL' if fight.get('organisation')=='PFL' else 'à l’UFC'
+                          enjeu=' pour le '+fight['enjeu'] if fight.get('enjeu') else ''
+                          s['favoris_radio']+=f" {when} {org}, {fight['combattant']} affronte {fight['adversaire']}{enjeu}."
                       s['agenda']+=data.get('agenda_mma',[])
                       s['combats_mma']=bouts
                       if bouts: s['scores_radio']='Place au MMA. '+s['scores_radio'].strip()
@@ -2464,7 +2498,7 @@ jobs:
                   'handball':[('Ligue des champions de handball',r'ligue des champions|champions league'),('Ligue féminine de handball',r'ligue feminine|metz handball'),('Équipe de France de handball',r'france handball|equipe de france|mondial'),('StarLigue',r'starligue|fenix')],
                   'footus':[('European Football Alliance',r'european football alliance|\befa\b|paris musketeers'),('Championnat de France de football américain',r'd1 elite|ours')],
                   'hiver':[('Biathlon',r'biathlon'),('Ski de bosses',r'laffont|bosses'),('Ski alpin',r'ski alpin'),('Ski de fond',r'ski de fond|fondeur')],
-                  'mma':[('UFC',r'\bufc\b|imavov|ciryl gane|saint denis'),('ARES',r'\bares\b')],
+                  'mma':[('PFL',r'\bpfl\b|lapilus'),('UFC',r'\bufc\b|imavov|ciryl gane|saint denis'),('ARES',r'\bares\b')],
                   'cyclisme':[('Cyclisme sur route',r'route|tour de france|mercato|transfert'),('Cyclisme sur piste',r'piste'),('Cyclo-cross',r'cyclo.cross'),('VTT',r'\bvtt\b')],
               }
               if famille=='rugby13' and 'super xiii' in l: return 'Super XIII'
@@ -2519,7 +2553,7 @@ jobs:
               # Une clé éditoriale par compétition ; chaque score, actualité et agenda n'appartient qu'à un bloc.
               out={}
               families=('rugby15','rugby13','hockey','basket','handball','hiver','cyclisme','mma','footus','autres')
-              order=['Top 14','Pro D2','Nationale','Champions Cup','Challenge Cup','Super League','Super XIII','Élite 2','Ligue Magnus','Division 2 de hockey','Coupe de France de hockey','Betclic Élite','Euroligue','EuroCup','StarLigue','Ligue féminine de handball','Ligue des champions de handball','Biathlon','Ski de bosses','UFC']
+              order=['Top 14','Pro D2','Nationale','Champions Cup','Challenge Cup','Super League','Super XIII','Élite 2','Ligue Magnus','Division 2 de hockey','Coupe de France de hockey','Betclic Élite','Euroligue','EuroCup','StarLigue','Ligue féminine de handball','Ligue des champions de handball','Biathlon','Ski de bosses','UFC','PFL']
               fields={'scores_clubs_identifies':lambda x:(x.split(' : ',1)[0],''),'classements_clubs':lambda x:(x['competition'],''),'prochains_matchs_clubs':lambda x:(x['sport'],x['match']),'titres_recents':lambda x:(x['theme'],x['titre']),'leaders_championnats':lambda x:(x['competition'],''),'classements_internationaux':lambda x:(x['competition'],''),'agenda_international':lambda x:(x['competition'],'')}
               for fam in families:
                   groups={}
@@ -2532,12 +2566,16 @@ jobs:
                           groups.setdefault(comp,{}).setdefault(field,[]).append(x)
                   if fam=='rugby15' and data.get('classement_top14'): groups.setdefault('Top 14',{})['classement_top14']=data['classement_top14']
                   if fam=='hiver' and (data.get('biathlon_courses') or data.get('agenda_biathlon')): groups.setdefault('Biathlon',{})
-                  if fam=='mma' and any(data.get(k) for k in ('combats_mma','combats_imavov','agenda_mma')): groups.setdefault('UFC',{})
+                  if fam=='mma':
+                      for item in data.get('combats_mma',[])+data.get('agenda_mma',[]): groups.setdefault(item.get('organisation','UFC'),{})
+                      if data.get('combats_imavov'): groups.setdefault('UFC',{})
                   for comp,g in sorted(groups.items(),key=lambda kv:(order.index(kv[0]) if kv[0] in order else len(order),kv[0])):
                       local=dict(data)
                       for field in list(fields)+['classement_top14']: local[field]=g.get(field,[])
                       for field in ('biathlon_courses','agenda_biathlon','combats_mma','combats_imavov','agenda_mma'):
-                          if not ((comp=='Biathlon' and field in ('biathlon_courses','agenda_biathlon')) or (comp=='UFC' and field in ('combats_mma','combats_imavov','agenda_mma'))): local[field]=[]
+                          if fam=='mma' and field in ('combats_mma','agenda_mma'):
+                              local[field]=[item for item in data.get(field,[]) if item.get('organisation','UFC')==comp]
+                          elif not ((comp=='Biathlon' and field in ('biathlon_courses','agenda_biathlon')) or (comp=='UFC' and field=='combats_imavov')): local[field]=[]
                       sec=sections_fr_original(local)[fam]
                       # Les scores ont une introduction ; sinon annoncer explicitement la compétition.
                       sec['transition']='En '+comp if not comp.startswith(('Autres','Équipe','XV de','XIII de')) else comp
@@ -2859,6 +2897,7 @@ jobs:
           competition_fr_v11=competition_fr
           def competition_fr(label,famille,texte=''):
               n=keyteam(texte)
+              if famille=='mma' and 'lapilus' in n and 'pfl' not in n and 'ufc' in n: return 'Autres organisations de MMA'
               if famille=='rugby15' and not re.search(r'\b(six nations|championnat des nations|coupe du monde|rugby championship|challenge cup|champions cup|test match|xv de france)\b',n):
                   if re.search(r'\b(toulon|toulonnais|rct|bayonne|bayonnais|racing 92|castres olympique)\b',n) and re.search(r'\b(recrut\w*|transfert\w*|depart|prolong\w*|prospect\w*|joker|contrat|signe\w*)\b',n): return 'Top 14'
                   if re.search(r'\b(sc albi|sca rugby|sporting club albigeois)\b',n): return 'Nationale'
@@ -3051,7 +3090,7 @@ jobs:
                           historique.append({'date':data['date'],'texte':phrase,'cle':sujet_cle(phrase)})
               historique=nettoyer_historique(historique)
               Path('historique-actualites-france.json').write_text(json.dumps(historique+[{'type':'classements_v4','date':data['date'],'valeurs':dict(old_classements,**current_classements)},data['memoire_agenda_v11']],ensure_ascii=False,indent=2),encoding='utf-8')
-              Path('controle-editorial-france.json').write_text(json.dumps({'version_programme':'France V12','mode':mode,'collecte':raw['collecte'],'historique_30j_entrees':len(historique),'classements_inchanges_non_diffuses':classements_inchanges,'euroligue_exclusions':data['euroligue_exclusions'],'actualites_deja_diffusees':exclus,'rubriques':audit,'consequences_classement':diagnostic_consequences,'diagnostic_hockey_france':diag_hockey,'agenda_recupere_v11':data['agenda_recupere_v11'],'diagnostic_agenda_v12':data['diagnostic_agenda_v12'],'diagnostic_hockey_national_v12':data['diagnostic_hockey_national_v12'],'diagnostic_mma_v12':data['diagnostic_mma_v12'],'complements_verifies':preuves_complements,'leaders_championnats':data.get('leaders_championnats',[]),'reactions_favoris':data.get('reactions_favoris',[]),'mots':len(texte.split()),'courses_biathlon':len(data.get('biathlon_courses',[])),'agenda_biathlon':len(data.get('agenda_biathlon',[])),'combats_mma':len(data.get('combats_mma',[])), 'statut_ufc':raw.get('mma_ufc',{}).get('status','non_collecte'),'classement_top14_equipes':len(data.get('classement_top14',[])),'sources_en_erreur':[p['source'] for p in raw['pages'] if p.get('status')=='erreur'],'classements_fraicheur_verifiee':[r for r in data['classements_clubs'] if r.get('fraicheur_verifiee')],'classements_non_verifies':data.get('classements_non_verifies',[]),'classements_sans_date_source':[r['club'] for r in data['classements_clubs'] if not r.get('fraicheur_verifiee') and not re.search(r'\d{1,2}/\d{1,2}',r.get('mise_a_jour_source',''))]},ensure_ascii=False,indent=2),encoding='utf-8')
+              Path('controle-editorial-france.json').write_text(json.dumps({'version_programme':'France V12.1','mode':mode,'collecte':raw['collecte'],'historique_30j_entrees':len(historique),'classements_inchanges_non_diffuses':classements_inchanges,'euroligue_exclusions':data['euroligue_exclusions'],'actualites_deja_diffusees':exclus,'rubriques':audit,'consequences_classement':diagnostic_consequences,'diagnostic_hockey_france':diag_hockey,'agenda_recupere_v11':data['agenda_recupere_v11'],'diagnostic_agenda_v12':data['diagnostic_agenda_v12'],'diagnostic_hockey_national_v12':data['diagnostic_hockey_national_v12'],'diagnostic_mma_v12':data['diagnostic_mma_v12'],'complements_verifies':preuves_complements,'leaders_championnats':data.get('leaders_championnats',[]),'reactions_favoris':data.get('reactions_favoris',[]),'mots':len(texte.split()),'courses_biathlon':len(data.get('biathlon_courses',[])),'agenda_biathlon':len(data.get('agenda_biathlon',[])),'combats_mma':len(data.get('combats_mma',[])), 'statut_ufc':raw.get('mma_ufc',{}).get('status','non_collecte'),'statut_pfl':raw.get('mma_pfl',{}).get('status','non_collecte'),'agenda_pfl':[a for a in data.get('agenda_mma',[]) if a.get('organisation')=='PFL'],'classement_top14_equipes':len(data.get('classement_top14',[])),'sources_en_erreur':[p['source'] for p in raw['pages'] if p.get('status')=='erreur'],'classements_fraicheur_verifiee':[r for r in data['classements_clubs'] if r.get('fraicheur_verifiee')],'classements_non_verifies':data.get('classements_non_verifies',[]),'classements_sans_date_source':[r['club'] for r in data['classements_clubs'] if not r.get('fraicheur_verifiee') and not re.search(r'\d{1,2}/\d{1,2}',r.get('mise_a_jour_source',''))]},ensure_ascii=False,indent=2),encoding='utf-8')
               if not texte.startswith(intro) or 'Le Réveil Sports US' in texte:
                   raise RuntimeError('Identité du journal France incorrecte : publication interdite.')
               Path('journal-france.txt').write_text(texte,encoding='utf-8')
@@ -3072,13 +3111,13 @@ jobs:
                   Path('episode.mp3').unlink(missing_ok=True)
                   raise RuntimeError('Durée hors limite : pas de publication.')
           PY
-      - name: Identifier les fichiers France V12
+      - name: Identifier les fichiers France V12.1
         if: success()
         run: |
           python - <<'PY'
           import os, json
           from pathlib import Path
-          identite = {'version_programme': 'France V12', 'depot': os.environ['GITHUB_REPOSITORY'], 'commit': os.environ['GITHUB_SHA'], 'run_id': os.environ['GITHUB_RUN_ID']}
+          identite = {'version_programme': 'France V12.1', 'depot': os.environ['GITHUB_REPOSITORY'], 'commit': os.environ['GITHUB_SHA'], 'run_id': os.environ['GITHUB_RUN_ID']}
           for nom in ('controle-editorial-france.json', 'diagnostic-sources-sportives.json', 'donnees-compactes-france.json'):
               p = Path(nom)
               d = json.loads(p.read_text(encoding='utf-8'))
