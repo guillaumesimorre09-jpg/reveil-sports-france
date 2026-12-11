@@ -2033,6 +2033,20 @@ jobs:
                   except Exception as exc: print('Reformulation indisponible :',type(exc).__name__,flush=True)
               return {},'secours-structure'
 
+          def commentaire_resultat_seul(phrase, scores):
+              n=keyteam(phrase)
+              # Preserve substantial additional facts, not generic adjectives or venue.
+              if re.search(r'\b(bonus|essais?|buteurs?|buts?|passes? decisives?|rebonds?|arrets?|triple|double|serie|consecutif\w*|prolongation|tirs au but|bless\w*|suspend\w*|exclu\w*|carton|expuls\w*|indisciplin\w*|penalit\w*|mi temps|minute\w*|record|qualification|qualifi\w*|declare|regrette|explique|confie|reagit|reaction|points de retard|points d avance|place|classement)\b',n): return False
+              if not re.search(r'\b(victoire|defaite|succes|revers|nul|battu\w*|bat|domine\w*|impos\w*|incline\w*|remport\w*|emporte\w*|gagn\w*|perd\w*|perdu\w*|devance\w*|surclass\w*|etrill\w*|punit|dessus|triomph\w*)\b',n): return False
+              for score in scores:
+                  m=re.fullmatch(r'(.+?) : (.+?) (\d{1,3}), (.+?) (\d{1,3})\.',score)
+                  if not m: continue
+                  def mentioned(t):
+                      variants={keyteam(t),keyteam(club_nom_radio(t,m[1]))}
+                      variants.update(re.sub(r'\b(?:ca|rc|sc|us|fc|rugby|olympique|stade|basket|les|le|la)\b',' ',v) for v in list(variants))
+                      return any(len(v.strip())>=3 and re.search(r'(?<![a-z0-9])'+re.escape(' '.join(v.split()))+r'(?![a-z0-9])',n) for v in variants)
+                  if mentioned(m[2]) and mentioned(m[4]): return True
+              return False
           def assembler_sections(sections, commentaires, paires, introduction, limite=1150):
               # Les scores et favoris ne sont jamais tronqués pour faire de la place aux nouvelles.
               bases=sum(len((s['scores_radio']+' '+s['favoris_radio']).split()) for s in sections.values())
@@ -2049,6 +2063,8 @@ jobs:
                       n=''.join(c for c in n if not unicodedata.combining(c))
                       # Rejeter une phrase entière plutôt que de mutiler la grammaire ou les statistiques.
                       if re.search(r'\b(?:occupe|figure|se classe|est)\s+(?:a\s+)?(?:la\s+)?\d+(?:e|er|re|eme)\s+place|\bclassement\b',n):
+                          refus+=1; continue
+                      if commentaire_resultat_seul(phrase,s['scores']):
                           refus+=1; continue
                       if not phrase or n in seen or any(meme_sujet(phrase,old) for old in seen) or any(len(sujet_mots(n)&sujet_mots(old))>=5 and len(sujet_mots(n)&sujet_mots(old))/max(1,len(sujet_mots(n)|sujet_mots(old)))>=0.78 and set(re.findall(r'\d+',n))==set(re.findall(r'\d+',old)) for old in seen) or len(phrase.split())>65 or re.search(r'\b(bonjour|bienvenue|merci de votre ecoute|c.est l.heure du reveil|a bientot)\b',n) or any(re.search(rf'(?<!\d){a}\s*(?:a|[-–—:])\s*{b}(?!\d)',n) for a,b in paires):
                           refus+=1; continue
@@ -2319,12 +2335,60 @@ jobs:
                       if sec['scores_radio'] or sec['favoris_radio'].strip() or sec['actualites']:
                           out[fam+'|'+comp]=sec
               return out
+          def consequences_classement(raw,data,old):
+              # Use the same freshness checks as the leaders, with full table/calendar concordance.
+              day=datetime.fromisoformat(data['date_resultats']).date()
+              pages={p['source']:p for p in raw['pages'] if p.get('status')=='a_verifier'}
+              configs=dict(LEADER_CONFIG,**{'Top 14':('Top 14 - classement','Top 14 - calendrier structure')})
+              out={}; snapshots={}; diagnostics=[]
+              for league,(rank_source,cal_source) in configs.items():
+                  games=[m for x in data['scores_clubs_identifies'] if (m:=re.fullmatch(r'(.+?) : (.+?) (\d{1,3}), (.+?) (\d{1,3})\.',x)) and m[1]==league]
+                  if not games: continue
+                  p=pages.get(rank_source,{}); cal=pages.get(cal_source,{})
+                  if not season_ok(p,day) or not season_ok(cal,day): continue
+                  sy=day.year if day.month>=7 else day.year-1; start=datetime(sy,7,1).date(); counts={}
+                  for i in range((day-start).days+1):
+                      for score in dedup_scores(scores_competitions(cal,start+timedelta(days=i))):
+                          m=re.fullmatch(r'(.+?) : (.+?) (\d{1,3}), (.+?) (\d{1,3})\.',score)
+                          if m:
+                              for team in (m[2],m[4]):
+                                  k=leader_team_key(team); counts[k]=counts.get(k,0)+1
+                  for rows in table_rank_rows(p):
+                      if not counts or any(counts.get(leader_team_key(r['equipe']))!=r['matchs'] for r in rows): continue
+                      if sorted(r['rang'] for r in rows)!=list(range(1,len(rows)+1)): continue
+                      by={leader_team_key(r['equipe']):r for r in rows}; leader=next(r for r in rows if r['rang']==1)
+                      sk='consequences|'+norm(league); prev=old.get(sk,{})
+                      if not isinstance(prev,dict): prev={}
+                      snapshots[sk]={k:[r['rang'],r['points'],r['matchs']] for k,r in by.items()}
+                      played=dict.fromkeys(leader_team_key(t) for m in games for t in (m[2],m[4])); phrases=[]
+                      for k in played:
+                          r=by.get(k)
+                          if not r: continue
+                          name=maj_initial(club_nom_radio(r['equipe'],league)); rank=r['rang']; pts=r['points']; previous=prev.get(k)
+                          if isinstance(previous,list) and len(previous)==3 and previous[2]<r['matchs'] and previous[0]!=rank:
+                              delta=previous[0]-rank
+                              phrase=f'{name} {"gagne" if delta>0 else "perd"} {abs(delta)} {"place" if abs(delta)==1 else "places"} et occupe la {rank}{"re" if rank==1 else "e"} place avec {pts} points'
+                          else: phrase=f'{name} occupe la {rank}{"re" if rank==1 else "e"} place avec {pts} points'
+                          gap=leader['points']-pts
+                          if rank!=1 and 0<=gap<=5:
+                              ln=maj_initial(club_nom_radio(leader['equipe'],league)); ln=ln.replace('Oyonnax Rugby','Oyonnax')
+                              phrase+=f', à {gap} {"point" if gap==1 else "points"} du leader {ln} ({leader["points"]} points)'
+                              diff=r['matchs']-leader['matchs']
+                              if diff: phrase+=f', avec {abs(diff)} {"match" if abs(diff)==1 else "matchs"} de {"plus" if diff>0 else "moins"}'
+                          phrases.append(phrase+'.')
+                      if phrases:
+                          out[league]=' '.join(phrases); diagnostics.append({'competition':league,'source':p['url'],'preuve':'Nombre de matchs de toutes les équipes concordant avec le calendrier','equipes':[by[k] for k in played if k in by]})
+                      break
+              return out,snapshots,diagnostics
           if __name__=='__main__':
               from google import genai
               raw=json.loads(Path('donnees-france.json').read_text(encoding='utf-8'))
               data=filtrer_euroligue(compact(raw))
               old_classements=memoire_classements(data['date'])
               radio_data,current_classements,classements_inchanges=donnees_radio(data,old_classements)
+              consequences,snapshots,diagnostic_consequences=consequences_classement(raw,data,old_classements)
+              current_classements.update(snapshots)
+              data['consequences_classement']=diagnostic_consequences
               data['classements_inchanges']=classements_inchanges
               historique=historique_charge(data['date'])
               print('Historique restaure :',len(historique),'entrees (30 jours)',flush=True)
@@ -2336,6 +2400,14 @@ jobs:
               print('FRANCE V2 :',len(data['titres_recents']),'titres,',len(data['extraits_a_verifier']),'extraits,',len(data['scores_clubs_identifies']),'scores identifiés',flush=True)
               radio_data['titres_recents']=data['titres_recents']
               sections=sections_fr(radio_data)
+              for league,phrase in consequences.items():
+                  key=famille_fr(league)+'|'+competition_fr(league,famille_fr(league),'')
+                  if key in sections:
+                      sec=sections[key]
+                      sec['scores_radio']+=' '+phrase
+                      for leader in radio_data.get('leaders_championnats',[]):
+                          if leader['competition']==league and str(leader['points'])+' points' in phrase:
+                              sec['favoris_radio']=sec['favoris_radio'].replace(leader_radio(leader),'',1)
               paires=set()
               for x in data['scores_clubs_identifies']:
                   m=re.fullmatch(r'(.+?) : (.+?) (\d{1,3}), (.+?) (\d{1,3})\.',x)
@@ -2354,7 +2426,7 @@ jobs:
                           historique.append({'date':data['date'],'texte':phrase,'cle':sujet_cle(phrase)})
               historique=nettoyer_historique(historique)
               Path('historique-actualites-france.json').write_text(json.dumps(historique+[{'type':'classements_v4','date':data['date'],'valeurs':dict(old_classements,**current_classements)}],ensure_ascii=False,indent=2),encoding='utf-8')
-              Path('controle-editorial-france.json').write_text(json.dumps({'mode':mode,'collecte':raw['collecte'],'historique_30j_entrees':len(historique),'classements_inchanges_non_diffuses':classements_inchanges,'euroligue_exclusions':data['euroligue_exclusions'],'actualites_deja_diffusees':exclus,'rubriques':audit,'leaders_championnats':data.get('leaders_championnats',[]),'reactions_favoris':data.get('reactions_favoris',[]),'mots':len(texte.split()),'courses_biathlon':len(data.get('biathlon_courses',[])),'agenda_biathlon':len(data.get('agenda_biathlon',[])),'combats_mma':len(data.get('combats_mma',[])), 'statut_ufc':raw.get('mma_ufc',{}).get('status','non_collecte'),'classement_top14_equipes':len(data.get('classement_top14',[])),'sources_en_erreur':[p['source'] for p in raw['pages'] if p.get('status')=='erreur'],'classements_fraicheur_verifiee':[r for r in data['classements_clubs'] if r.get('fraicheur_verifiee')],'classements_non_verifies':data.get('classements_non_verifies',[]),'classements_sans_date_source':[r['club'] for r in data['classements_clubs'] if not r.get('fraicheur_verifiee') and not re.search(r'\d{1,2}/\d{1,2}',r.get('mise_a_jour_source',''))]},ensure_ascii=False,indent=2),encoding='utf-8')
+              Path('controle-editorial-france.json').write_text(json.dumps({'mode':mode,'collecte':raw['collecte'],'historique_30j_entrees':len(historique),'classements_inchanges_non_diffuses':classements_inchanges,'euroligue_exclusions':data['euroligue_exclusions'],'actualites_deja_diffusees':exclus,'rubriques':audit,'consequences_classement':diagnostic_consequences,'leaders_championnats':data.get('leaders_championnats',[]),'reactions_favoris':data.get('reactions_favoris',[]),'mots':len(texte.split()),'courses_biathlon':len(data.get('biathlon_courses',[])),'agenda_biathlon':len(data.get('agenda_biathlon',[])),'combats_mma':len(data.get('combats_mma',[])), 'statut_ufc':raw.get('mma_ufc',{}).get('status','non_collecte'),'classement_top14_equipes':len(data.get('classement_top14',[])),'sources_en_erreur':[p['source'] for p in raw['pages'] if p.get('status')=='erreur'],'classements_fraicheur_verifiee':[r for r in data['classements_clubs'] if r.get('fraicheur_verifiee')],'classements_non_verifies':data.get('classements_non_verifies',[]),'classements_sans_date_source':[r['club'] for r in data['classements_clubs'] if not r.get('fraicheur_verifiee') and not re.search(r'\d{1,2}/\d{1,2}',r.get('mise_a_jour_source',''))]},ensure_ascii=False,indent=2),encoding='utf-8')
               Path('journal-france.txt').write_text(texte,encoding='utf-8')
               Path('mode-redaction.txt').write_text(mode+'\n',encoding='utf-8')
               for tentative in range(3):
