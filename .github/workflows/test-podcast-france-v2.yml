@@ -19,11 +19,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Vérifier le dépôt et la version France V14
+      - name: Vérifier le dépôt et la version France V15
         env:
           DEPOT_ATTENDU: guillaumesimorre09-jpg/reveil-sports-france
         run: |
-          echo "France V14 | dépôt=$GITHUB_REPOSITORY | commit=$GITHUB_SHA | run=$GITHUB_RUN_ID"
+          echo "France V15 | dépôt=$GITHUB_REPOSITORY | commit=$GITHUB_SHA | run=$GITHUB_RUN_ID"
           if [ "$GITHUB_REPOSITORY" != "$DEPOT_ATTENDU" ]; then
             echo "::error::Ce programme France ne doit pas être exécuté dans un autre dépôt."
             exit 1
@@ -342,6 +342,20 @@ jobs:
            ('Taylor Lapilus - presse MMA', '"Taylor Lapilus" (site:pflmma.com OR site:rmcsport.bfmtv.com OR site:lequipe.fr OR site:lasueur.com OR site:actumma.com)'),
            ('MMA français', '("Nassourdine Imavov" OR "Ciryl Gane" OR "Benoît Saint Denis" OR "Matthieu Duclos" OR "Hugo Deux" OR "Taylor Lapilus") (combat OR adversaire OR blessure OR officialisé) (site:lasueur.com OR site:actumma.com OR site:lequipe.fr OR site:rmcsport.bfmtv.com OR site:aresfighting.com)'),
           ])
+          sources.extend([
+           ('Champions Cup - Rugbyrama','https://www.rugbyrama.fr/resultats/rugby/champions-cup/calendrier'),
+           ('Champions Cup - classement officiel EPCR','https://www.epcrugby.com/fr/champions-cup/matchs/poules'),
+           ('Challenge Cup - classement officiel EPCR','https://www.epcrugby.com/fr/challenge-cup/matchs/poules'),
+           ('Champions Cup - classement poules','https://www.rugbyrama.fr/resultats/rugby/champions-cup/classements'),
+           ('Challenge Cup - classement poules','https://www.rugbyrama.fr/resultats/rugby/challenge-cup/classements'),
+           ('Coupe hockey - formule','https://www.hockeyfrance.com/competitions/coupe-de-france/coupe-de-france-masculine/formule/'),
+           ('Coupe hockey - actualités FFHG','https://www.hockeyfrance.com/competitions/c/actu/?form_actu%5Bmeta%5D=coupes-de-france'),
+          ])
+          queries.extend([
+           ('France handball - score secours','handball ("équipe de France" OR Bleues) (score OR victoire OR défaite) (site:ffhandball.fr OR site:lequipe.fr OR site:ici.fr OR site:cnews.fr OR site:franceinfo.fr)'),
+           ('France hockey - score secours','hockey glace ("équipe de France" OR Bleus) (score OR victoire OR défaite) (site:hockeyfrance.com OR site:hockeyarchives.info OR site:equipe-france.fr)'),
+           ('Coupe hockey - Hockey Hebdo','hockey glace "coupe de France" (programme OR résultats OR quarts) (site:hockeyhebdo.com OR site:hockeyfrance.com)'),
+          ])
           def clean(x):
               return re.sub(r'\s+', ' ', x or '').strip()
 
@@ -417,6 +431,26 @@ jobs:
                                   result['recaps'].append({'url':href,'titre':label,'texte':tx[:45000]})
                           except Exception: pass
                           if len(result['recaps'])>=3: break
+                  if name in ('Coupe hockey - actualités FFHG','Coupe de France hockey','Coupe hockey - formule','France hockey - calendrier senior'):
+                      result.setdefault('recaps',[])
+                      for a in soup.find_all('a',href=True):
+                          label=clean(a.get_text(' ',strip=True)); href=urljoin(url,a['href'])
+                          if not href.startswith('https://www.hockeyfrance.com/'): continue
+                          if not re.search(r'/(?:20\d{2})/(?:0[1-9]|1[0-2])/',href): continue
+                          if name.startswith('Coupe'):
+                              if not re.search(r'(?i)\b(?:cdf|coupe de france)\b',label) or not re.search(r'(?i)quart|demi|résultat|programme|tirage|finale',label): continue
+                          elif not re.search(r'^EDF\s*[–-]',label): continue
+                          if any(x['url']==href for x in result['recaps']): continue
+                          stamp=re.search(r'/(20\d{2})/(\d{2})/(\d{2})/',href)
+                          if stamp:
+                              try: published=datetime(*map(int,stamp.groups()),tzinfo=now.tzinfo)
+                              except ValueError: continue
+                              if not now-timedelta(days=35)<=published<=now: continue
+                          try:
+                              rr=get_page(href); ss=BeautifulSoup(rr.content,'html.parser'); root=ss.find('article') or ss.find('main')
+                              if root: result['recaps'].append({'url':href,'titre':label,'texte':'\n'.join(clean(x.get_text(' ',strip=True)) for x in root.find_all(['h1','h2','h3','h4','h5','p','li']) if clean(x.get_text(' ',strip=True)))[:35000]})
+                          except Exception: pass
+                          if len(result['recaps'])>=5: break
                   for tag in soup(['script','style','noscript','svg','nav','footer','header','aside']):
                       tag.decompose()
                   root = soup.find('main') or soup.body or soup
@@ -591,7 +625,7 @@ jobs:
           mma=collect_mma()
           mma['secours']=mma_secours()
           pfl=collect_mma('pfl',7)
-          report = [f'TEST COLLECTE FRANCE V14 - {now:%d/%m/%Y %H:%M}', 'Un contenu accessible ne garantit pas des scores complets ou a jour.', '', 'PAGES DE RESULTATS ET CLUBS']
+          report = [f'TEST COLLECTE FRANCE V15 - {now:%d/%m/%Y %H:%M}', 'Un contenu accessible ne garantit pas des scores complets ou a jour.', '', 'PAGES DE RESULTATS ET CLUBS']
           for p in pages:
               report.append(f"{p['source']} : {p['status']} | {p.get('caracteres',0)} caracteres | {p.get('indices_scores',0)} indices de scores | {p.get('indices_dates',0)} indices de dates")
               if p.get('erreur'): report.append('  '+p['erreur'])
@@ -1987,6 +2021,8 @@ jobs:
               if league=='Hockey, D2' and k in ('toulouse','toulouse blagnac','belougas','belougas de toulouse blagnac'):
                   return 'les Bélougas de Toulouse-Blagnac'
               if league in ('Rugby à XIII, Super XIII','Rugby à XIII, Élite 2'):
+                  if k=='ille': return 'Ille'
+                  if k=='pia': return 'Pia'
                   if k in ('albi','albi tigers','albi tigers xiii','les tigers d albi','tigers d albi'): return 'les Tigers d’Albi'
                   if k in ('realmont','realmont xiii'): return 'Réalmont'
               if league==PARIS_LEAGUE and k in ('paris musketeers','les paris musketeers'): return 'les Paris Musketeers'
@@ -2455,7 +2491,7 @@ jobs:
                       for fight in data.get('agenda_mma',[]):
                           date_fight=datetime.fromisoformat(fight['date']).date()
                           today_fight=datetime.fromisoformat(data['date']).date()
-                          when='Aujourd’hui' if date_fight==today_fight else 'Demain' if date_fight==today_fight+timedelta(days=1) else f"Le {date_fight.day} {MONTHS[date_fight.month-1]}"
+                          when='Aujourd’hui' if date_fight==today_fight else 'Demain' if date_fight==today_fight+timedelta(days=1) else f"Le {date_fight.day} {MONTHS[date_fight.month-1].replace('fevrier','février').replace('aout','août').replace('decembre','décembre')}"+ (f' {date_fight.year}' if date_fight.year!=today_fight.year else '')
                           org='au PFL' if fight.get('organisation')=='PFL' else 'à l’UFC'
                           enjeu=' pour le '+fight['enjeu'] if fight.get('enjeu') else ''
                           s['favoris_radio']+=f" {when} {org}, {fight['combattant']} affronte {fight['adversaire']}{enjeu}."
@@ -2565,7 +2601,7 @@ jobs:
                           label,txt=extract(x)
                           if famille_fr(label)!=fam: continue
                           comp=competition_fr(label,fam,txt)
-                          if field=='titres_recents' and comp=='Euroligue' and not re.search(r'\b(paris|asvel|monaco|villeurbanne)\b',norm(txt)): continue
+                          if field=='titres_recents' and comp=='Euroligue' and not re.search(r'\b(paris|asvel|monaco|villeurbanne)\b',norm(re.sub(r' - [^-]+$','',txt))): continue
                           groups.setdefault(comp,{}).setdefault(field,[]).append(x)
                   if fam=='rugby15' and data.get('classement_top14'): groups.setdefault('Top 14',{})['classement_top14']=data['classement_top14']
                   if fam=='hiver' and (data.get('biathlon_courses') or data.get('agenda_biathlon')): groups.setdefault('Biathlon',{})
@@ -3036,6 +3072,7 @@ jobs:
                   if 'gloucester' in n and 'racing' in n: return 'Champions Cup'
                   if 'le garrec' in n and ('vannes' in n or 'top 14' in n): return 'Top 14'
                   if re.search(r'\b(sc albi|sporting club albigeois|albi.*carcassonne)\b',n): return 'Nationale'
+              if famille=='basket' and re.search(r'euro\s*cup',l): return 'EuroCup'
               if famille=='basket' and 'all star game' in n: return 'Betclic Élite'
               return competition_fr_v12(label,famille,texte)
 
@@ -3336,7 +3373,7 @@ jobs:
               blocks=[intro]; audit={}; used=[]; seen=[]; previous_family=None; paragraph_by_key={}
               # Reserve room for all mandatory results and agendas, no word clipping of a fact.
               base=sum(len((s['scores_radio']+' '+s['favoris_radio']).split()) for s in sections.values()); budget=max(0,limite-base-50)
-              headings={'rugby15':'On ouvre avec le rugby à quinze.', 'rugby13':'Passons au rugby à treize.', 'hockey':'Direction les patinoires.', 'basket':'Sur les parquets de basket,', 'handball':'Le handball à présent.', 'hiver':'Place aux sports d’hiver.', 'cyclisme':'Sur les routes du cyclisme,', 'mma':'Un mot de MMA.', 'footus':'Côté football américain,'}
+              headings={'rugby15':'On ouvre avec le rugby à quinze.', 'rugby13':'Passons au rugby à treize.', 'hockey':'Direction les patinoires.', 'basket':'Direction les parquets de basket.', 'handball':'Le handball à présent.', 'hiver':'Place aux sports d’hiver.', 'cyclisme':'Passons au cyclisme.', 'mma':'Un mot de MMA.', 'footus':'Place au football américain.'}
               for key,s in sections.items():
                   fam,c=key.split('|',1); core=v13_scores(s,key); extra=[]; nnews=[]; ranks=consequences.get(c,'')
                   for p in complements.get(key,[]):
@@ -3383,8 +3420,8 @@ jobs:
                       if body.startswith(('Aujourd’hui','Demain','À ','Les ','Le ','La ','Du ','Dans ','Pour ','Euro ')): body=body[0].lower()+body[1:]
                       body=prefix+' '+body
                   if previous_family!=fam:
-                      lead=headings.get(fam,'')
-                      if lead and not lead.endswith(',') and not norm(body).startswith(norm(lead).rstrip('.')) and not norm(body).startswith('place au'): body=lead+' '+body
+                      lead=headings.get(fam,'Dans le reste de l’actualité sportive.')
+                      if lead and not norm(body).startswith(norm(lead).rstrip('.')) and not (fam=='hiver' and norm(body).startswith('place au biathlon')): body=lead+' '+body
                   previous_family=fam
                   blocks.append(body); paragraph_by_key[key]=body; used.extend(inline+extra+nnews)
                   audit[key]={'scores':len(s['scores']),'combats_mma':len(s.get('combats_mma',[])),'classements':len(s['classements']),'matchs_du_jour':len(s['agenda']),'actualites_sources':len(s['actualites']),'phrases_retenues':len(inline+extra+nnews),'phrases_ecartees':max(0,len(commentaires.get(key,[]))-len(nnews))}
@@ -3635,6 +3672,339 @@ jobs:
                                   data['classements_clubs'].append({'club':'Toulouse Olympique','competition':'Super League','rang':rank,'points':pts,'precision':'','source':p['url'],'mise_a_jour_source':'','fraicheur_verifiee':str(day),'preuve_fraicheur':'Tableau professionnel du club concordant avec les matchs datés du calendrier professionnel (même source)','matchs_joues':games})
 
 
+          # V15 : sources et preuves distinctes des données de rédaction.
+          from collections import Counter, defaultdict
+
+          V15_EURO={'Champions Cup':4,'Challenge Cup':3}
+          V15_EURO_ALIASES={'stade toulousain':'toulouse','stade rochelais':'la rochelle','union bordeaux begles':'bordeaux begles','asm clermont auvergne':'clermont','section paloise':'pau','montpellier herault rugby':'montpellier','stade francais paris':'stade francais','leicester tigers':'leicester','sale sharks':'sale','glasgow warriors':'glasgow','leinster rugby':'leinster','munster rugby':'munster','cardiff rugby':'cardiff','bristol bears':'bristol','northampton saints':'northampton','bath rugby':'bath','connacht rugby':'connacht','newcastle red bulls':'newcastle','castres olympique':'castres','benetton rugby':'trevise','benetton':'trevise','rc toulon':'toulon','aviron bayonnais':'bayonne','usa perpignan':'perpignan','rc vannes':'vannes','edinburgh rugby':'edimbourg','edinburgh':'edimbourg','ulster rugby':'ulster','the sharks':'sharks','lou rugby':'lyon','dragons':'dragons rfc'}
+          V15_EURO_ALIASES.update({'gloucester rugby':'gloucester','10bet lions':'lions','vodacom bulls':'bulls','dhl stormers':'stormers','toyota cheetahs':'cheetahs','hollywoodbets sharks':'sharks','usap':'perpignan'})
+          V15_FRENCH={'toulouse','la rochelle','bordeaux begles','clermont','pau','montpellier','stade francais','racing 92','castres','toulon','bayonne','perpignan','vannes','lyon'}
+          def v15_euro_team(t):
+              n=keyteam(t); return V15_EURO_ALIASES.get(n,n)
+          def v15_dates(today,back=200,ahead=240):
+              return [today+timedelta(days=x) for x in range(-back,ahead+1)]
+          def v15_exact_date(t,days):
+              return date_on_line(t,days)
+          def v15_season_matches(raw,comp,today):
+              # Completed fixtures in the current season, not just yesterday. Validate rank freshness with games played.
+              days=v15_dates(today,back=220,ahead=0); out={}; conflicts=set(); alternatives={}
+              for p in raw['pages']:
+                  lines=p.get('extrait','').splitlines()
+                  if p['source']==comp+' - calendrier structure':
+                      if not re.search(r'20\d{2}[-–]20\d{2}',p.get('titre_competition','')+' '+p.get('titre_page','')): continue
+                      for i,l in enumerate(lines):
+                          if i<3 or not re.match(r'^(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s+\d',l,re.I): continue
+                          score=re.fullmatch(r'(\d{1,3})\s*[-–—]\s*(\d{1,3})',lines[i-2]); d=v15_exact_date(l,days)
+                          if score and d and d<today:
+                              h,a=lines[i-3],lines[i-1]; x,y=map(int,score.groups()); k=(str(d),tuple(sorted((v15_euro_team(h),v15_euro_team(a)))))
+                              row={v15_euro_team(h):x,v15_euro_team(a):y}
+                              if k in out and out[k]!=row: conflicts.add(k)
+                              out[k]=row
+                  elif p['source']==comp+' - Rugbyrama':
+                      d=None
+                      for i,l in enumerate(lines):
+                          if re.match(r'^(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s+\d',l,re.I): d=v15_exact_date(l,days)
+                          if not d or d>=today or not re.fullmatch(r'\d{1,2}:\d{2}',l): continue
+                          j=i+1
+                          if j<len(lines) and re.fullmatch(r'Gr\.\s*\d+',lines[j]): j+=1
+                          if j+4>=len(lines): continue
+                          h,x,sep,y,a=lines[j:j+5]
+                          if sep not in ('-','–','—') or not x.isdigit() or not y.isdigit() or not all(re.fullmatch(r'[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ\d .’\'\-]{1,60}',t) for t in (h,a)): continue
+                          k=(str(d),tuple(sorted((v15_euro_team(h),v15_euro_team(a))))); row={v15_euro_team(h):int(x),v15_euro_team(a):int(y)}
+                          if comp=='Champions Cup':
+                              if k in alternatives and alternatives[k]!=row: conflicts.add(k)
+                              alternatives[k]=row
+                          else:
+                              if k in out and out[k]!=row: conflicts.add(k)
+                              out[k]=row
+              for k,row in alternatives.items():
+                  if k not in out: out[k]=row
+                  elif out[k]!=row: conflicts.add(k)
+              for correction in raw.get('corrections_europe_v15',[]):
+                  if correction['competition']==comp:
+                      k=(correction['date'],tuple(sorted(correction['score']))); out[k]=correction['score']; conflicts.discard(k)
+              return {k:v for k,v in out.items() if k not in conflicts},conflicts
+
+          def v15_pool_rows(p):
+              # Accept explicit general standings, not home/away subtables. Rugbyrama also exposes a list layout.
+              out={}; source=p.get('extrait',''); lines=[x.strip() for x in source.splitlines() if x.strip()]
+              for i,tab in enumerate(p.get('tableaux',[])):
+                  ctx=p.get('contexte_tableaux',[]); context=ctx[i] if i<len(ctx) else ''; m=re.fullmatch(r'Poule\s+(\d+|[A-D])',context,re.I)
+                  if not m or not tab: continue
+                  header=[keyteam(x) for x in tab[0]]
+                  def col(*keys): return next((j for j,h in enumerate(header) if h in keys),None)
+                  ir,it,ip,ij=col('rang','pos','position',''),col('equipe','club'),col('pts','points','pts points'),col('mj','j','joues','matchs joues','j joues')
+                  if None in (ir,it,ip,ij) or ir==it: continue
+                  rows=[]
+                  for r in tab[1:]:
+                      if len(r)<=max(ir,it,ip,ij) or not all(re.fullmatch(r'\d+',r[j]) for j in (ir,ip,ij)): continue
+                      row={'rang':int(r[ir]),'equipe':r[it],'points':int(r[ip]),'joues':int(r[ij])}
+                      for field,cols in {'gagnes':('g gagnes','gagnes','v'),'nuls':('n nuls','nuls','n'),'perdus':('p perdus','perdus','d'),'difference':('diff difference de points','diff','difference de points'),'bonus_offensif':('b of bonus offensif','bonus offensif','bo'),'bonus_defensif':('b def bonus defensif','bonus defensif','bd')}.items():
+                          j=col(*cols)
+                          if j is not None and j<len(r) and re.fullmatch(r'-?\d+',r[j]): row[field]=int(r[j])
+                      rows.append(row)
+                  if len(rows)==6 and m[1] not in out: out[m[1]]=rows
+              # Flattened layout: first GENERAL block after each exact group heading; numeric cells may be separated.
+              for i,l in enumerate(lines):
+                  m=re.fullmatch(r'Poule\s+(\d+|[A-D])',l,re.I)
+                  if not m or m[1] in out: continue
+                  end=next((j for j in range(i+1,len(lines)) if re.fullmatch(r'Poule\s+(\d+|[A-D])',lines[j],re.I)),len(lines))
+                  block=lines[i+1:end]; start=next((j for j,l in enumerate(block) if keyteam(l)=='general'),None)
+                  if start is None: continue
+                  header=next((j for j in range(start,len(block)) if keyteam(block[j]).startswith('pts') or keyteam(block[j])=='points'),None)
+                  if header is None: continue
+                  rows=[]; cursor=header+1
+                  for rank in range(1,7):
+                      idx=next((j for j in range(cursor,min(len(block),cursor+30)) if block[j]==str(rank) and j+2<len(block) and re.match(r'^[A-Za-zÀ-ÿ]',block[j+1]) and keyteam(block[j+1]) not in ('pts','mj','domicile','exterieur','general')),None)
+                      if idx is None: break
+                      name=block[idx+1]; vals=[]; j=idx+2
+                      while j<len(block) and len(vals)<2:
+                          if not re.match(r'^\s*\d',block[j]): break
+                          vals.extend(re.findall(r'-?\d+',block[j])); j+=1
+                      if len(vals)<2: break
+                      rows.append({'rang':rank,'equipe':name,'points':int(vals[0]),'joues':int(vals[1])}); cursor=j
+                  if len(rows)==6: out[m[1]]=rows
+              return out
+
+          def v15_reconcile_europe(raw,data,diag):
+              today=datetime.fromisoformat(data['date']).date(); yesterday=str(today-timedelta(days=1)); corrections=[]; disputed=[]
+              for comp in V15_EURO:
+                  primary=dict(raw,pages=[p for p in raw['pages'] if p['source']!=comp+' - Rugbyrama'])
+                  secondary=dict(raw,pages=[p for p in raw['pages'] if p['source']==comp+' - Rugbyrama'])
+                  base,_=v15_season_matches(primary,comp,today); alt,_=v15_season_matches(secondary,comp,today)
+                  official=[p for p in raw['pages'] if p['source']==comp+' - classement officiel EPCR' and str(today.year+(today.month>=7)) in p.get('titre_page','')+' '+p.get('titre_competition','')+' '+p.get('extrait','')[:2000]]
+                  for k in base.keys() & alt.keys():
+                      if base[k]==alt[k]: continue
+                      replacement=dict(base); replacement[k]=alt[k]; valid=False
+                      for p in official:
+                          for rows in v15_pool_rows(p).values():
+                              names={v15_euro_team(r['equipe']) for r in rows}
+                              if not set(k[1])<=names: continue
+                              if len(rows)!=6 or not all('difference' in r and 'gagnes' in r and 'nuls' in r and 'perdus' in r for r in rows): continue
+                              ok=True
+                              for r in rows:
+                                  n=v15_euro_team(r['equipe']); games=[g for g in replacement.values() if n in g]
+                                  ds=[g[n]-next(v for t,v in g.items() if t!=n) for g in games]
+                                  if any(not set(g)<=names for g in games) or (len(ds),sum(ds),sum(d>0 for d in ds),sum(d==0 for d in ds),sum(d<0 for d in ds))!=(r['joues'],r['difference'],r['gagnes'],r['nuls'],r['perdus']): ok=False; break
+                              if ok: valid=True
+                      info={'competition':comp,'date':k[0],'score':alt[k],'ancien_score':base[k],'source':next((p['url'] for p in secondary['pages']),''),'preuve':'Deux calendriers divergents ; second résultat concordant avec le bilan complet de la poule EPCR'}
+                      if valid: corrections.append(info)
+                      else: disputed.append(info)
+                      if k[0]!=yesterday: continue
+                      revised=[]
+                      for s in data['scores_clubs_identifies']:
+                          m=V13_SCORE.fullmatch(s)
+                          if not m or v13_comp(m[1])!=comp or tuple(sorted((v15_euro_team(m[2]),v15_euro_team(m[4]))))!=k[1]: revised.append(s); continue
+                          if valid: revised.append(f'{m[1]} : {m[2]} {alt[k][v15_euro_team(m[2])]}, {m[4]} {alt[k][v15_euro_team(m[4])]}.')
+                      data['scores_clubs_identifies']=revised
+              raw['corrections_europe_v15']=corrections; diag['corrections_scores_europe']=corrections; diag['scores_europe_en_conflit']=disputed
+
+          def v15_euro_ranks(raw,data,diag):
+              today=datetime.fromisoformat(data['date']).date(); out=[]
+              for comp,poolcount in V15_EURO.items():
+                  fixtures,conflicts=v15_season_matches(raw,comp,today); count=Counter(t for row in fixtures.values() for t in row); expected={t for t in count}; good={}; problems=[]
+                  for p in sorted(raw['pages'],key=lambda p:'officiel EPCR' not in p['source']):
+                      if p['source'] not in (comp+' - classement poules',comp+' - classement officiel EPCR'): continue
+                      if str(today.year+(today.month>=7)) not in p.get('titre_page','')+' '+p.get('titre_competition','')+' '+p.get('extrait','')[:2000]: problems.append('saison non identifiée'); continue
+                      for group,rows in v15_pool_rows(p).items():
+                          if group in good: continue
+                          rows=sorted(rows,key=lambda x:x['rang']); names=[v15_euro_team(r['equipe']) for r in rows]
+                          # No invented bonus points or ties. Require the exact full-season match counts; at least one played game.
+                          if len(rows)!=6 or [r['rang'] for r in rows]!=list(range(1,7)) or len(set(names))!=6 or any(n not in expected or count[n]!=r['joues'] or r['joues']<=0 or not 0<=r['points']<=5*r['joues'] for n,r in zip(names,rows)) or any(a['points']<b['points'] for a,b in zip(rows,rows[1:])) or any(set(k[1])&set(names) for k in conflicts):
+                              problems.append('Poule '+group+' : tableau non concordant avec les matchs joués'); continue
+                          # Cross-check pool membership, W/D/L, point difference and published bonuses if present.
+                          invalid=False
+                          for n,r in zip(names,rows):
+                              games=[row for row in fixtures.values() if n in row]
+                              if any(not set(row)<=set(names) for row in games): invalid=True; break
+                              diffs=[row[n]-next(v for t,v in row.items() if t!=n) for row in games]
+                              checks={'gagnes':sum(d>0 for d in diffs),'nuls':sum(d==0 for d in diffs),'perdus':sum(d<0 for d in diffs),'difference':sum(diffs)}
+                              if any(k in r and r[k]!=v for k,v in checks.items()): invalid=True; break
+                              if all(k in r for k in ('bonus_offensif','bonus_defensif')) and r['points']!=4*checks['gagnes']+2*checks['nuls']+r['bonus_offensif']+r['bonus_defensif']: invalid=True; break
+                          if invalid: problems.append('Poule '+group+' : bilan ou points contradictoires'); continue
+                          if any(set(names)&set(v15_euro_team(r['equipe']) for r in z['equipes']) for z in good.values()): problems.append('Poule dupliquée '+group); continue
+                          good[group]={'competition':comp,'groupe':'Poule '+group,'equipes':rows,'source':p['url'],'preuve':'Tableau publié ; matchs joués contrôlés, bilan et différence de points vérifiés si disponibles ; bonus publiés, non déduits des scores'}
+                  out.extend(good.values()); diag['poules'][comp]={'poules_verifiees':len(good),'poules_attendues':poolcount,'matchs_calendrier':len(fixtures),'problemes':problems or (['Tableau absent de la collecte'] if not good else [])}
+              data['classements_europe_v15']=out
+
+          def v15_hockey_international(raw,data,diag):
+              day=datetime.fromisoformat(data['date_resultats']).date(); pairs=[]
+              # A verified previous-day international fixture is the date anchor. The archive's tournament range is a second check.
+              for e in data['diagnostic_v14']['matchs_prioritaires_attendus']:
+                  if e['competition']=='Équipe de France de hockey' and ' / ' in e['match']: pairs.append(tuple(e['match'].split(' / ',1)))
+              for p in raw['pages']:
+                  if p['source']!='Hockey - international Archives': continue
+                  text=p.get('extrait',''); blocks=re.split(r'(?m)(?=^Groupe [A-Z]\b)',text)
+                  for b in blocks:
+                      if not re.match(r'^Groupe [A-Z]',b): continue
+                      header=b.split('Classement :',1)[0].splitlines()[:2]; label=' '.join(header)
+                      m=re.search(r'(?:du|des|les)\s+(\d{1,2})\s+au\s+(\d{1,2})\s+([A-Za-zÀ-ÿ]+)\s+(20\d{2})',label,re.I)
+                      if not m or int(m[4])!=day.year or norm(m[3])!=MONTHS[day.month-1] or not int(m[1])<=day.day<=int(m[2]): continue
+                      # Only the senior team, matched by exact pair in the prior calendar. No score guessing from other tournaments.
+                      for h,a in pairs:
+                          key=v13_pair('Équipe de France de hockey',h,a); hits=[]
+                          for row in b.split('Classement :',1)[0].splitlines():
+                              s=re.fullmatch(r'([A-Za-zÀ-ÿ -]+?)\s+-\s+([A-Za-zÀ-ÿ -]+?)\s+(\d{1,2})\s*[-–]\s*(\d{1,2})(?:\s+(a\.p\.|t\.a\.b\.))?\s*(?:\([^\n]*\))?',row.strip())
+                              if s and v13_pair(key[0],s[1],s[2])==key and int(s[3])!=int(s[4]): hits.append((s[1],int(s[3]),s[2],int(s[4]),s[5] or ''))
+                          if len(set(hits))==1:
+                              hh,x,aa,y,ot=hits[0]; yield key[0],hh,x,aa,y,p['url'],ot
+
+          def v15_press_handball(raw,data):
+              day=datetime.fromisoformat(data['date_resultats']).date(); arts=v13_articles(raw)
+              trusted={'ici fr','cnews','l equipe','franceinfo','ouest france','federation francaise de handball','ffhandball','le telegramme','le monde fr','le parisien','dicodusport'}
+              for e in data['diagnostic_v14']['matchs_prioritaires_attendus']:
+                  if e['competition']!='Équipe de France de handball' or ' / ' not in e['match']: continue
+                  h,a=e['match'].split(' / ',1); opp=a if keyteam(h)=='france' else h; o=keyteam(opp); hits=[]
+                  for art in arts:
+                      n=keyteam(art['titre']); med=keyteam(art['media']); t=art['titre']; pub=datetime.fromisoformat(art['publication'])
+                      if pub.date()!=day or med not in trusted or 'handball' not in norm(art['theme']) or not re.search(r'\b(bleues|equipe de france|france)\b',n) or o not in n or not re.search(r'\b(euro|handball|mondial)\b',n): continue
+                      if re.search(r'heure|chaine|pronostic|avant.match|suivre',n): continue
+                      score=re.search(r'\((\d{1,2})\s*[-–]\s*(\d{1,2})\)',t) or re.search(r'\b(\d{1,2})\s*[-–]\s*(\d{1,2})\b',t)
+                      if not score: continue
+                      x,y=map(int,score.groups())
+                      if not 0<=min(x,y)<=max(x,y)<=70: continue
+                      loss=re.search(r'\b(defaite|s incline|battue|battues|revers|tombe|subissent)\b',n); win=re.search(r'\b(s impose|victoire|battent|dominent|l emporte)\b',n)
+                      # Outcome explicit from the French team perspective. Ambiguous articles never establish orientation.
+                      if loss and not win and x!=y: fr,other=min(x,y),max(x,y)
+                      elif win and not loss and x!=y and re.search(r'\b(?:les bleues|l equipe de france|la france)\b.*\b(?:s impose|victoire|battent|dominent|l emporte)\b',n): fr,other=max(x,y),min(x,y)
+                      else: continue
+                      hits.append((fr,other,art))
+                  if len({(x,y) for x,y,_ in hits})==1 and len({keyteam(a['media']) for _,_,a in hits})>=2:
+                      x,y,_=hits[0]; yield e['competition'],'France',x,opp,y,[a for _,_,a in hits],''
+
+          def v15_coupe_hockey(raw,data,diag):
+              now=datetime.fromisoformat(raw['collecte']); today=now.date(); day=today-timedelta(days=1); days=[day,today,today+timedelta(days=1)]; rows=[]; scores=[]; phase_dates=[]
+              # Parse a precisely dated single-day round or a dated match line, never assign an undated pairing to a multi-day round.
+              for p in raw['pages']:
+                  if p['source'] not in ('Coupe - Hockey Archives','Coupe de France hockey','Coupe hockey - formule','Coupe hockey - actualités FFHG','Coupe hockey - Hockey Hebdo'): continue
+                  texts=[(p['url'],p.get('extrait',''))]+[(r['url'],r.get('texte','')) for r in p.get('recaps',[]) if r.get('url')]
+                  for source_url,tx in texts:
+                      active=None; context=False
+                      for line in tx.splitlines():
+                          n=norm(line)
+                          if re.search(r'(?:tour|\d+e?s? de finale|quarts? de finale|demi.finales?|^finale)\b',n) and re.search(r'\d{1,2}\s+[a-z]+',n):
+                              context=True; active=date_on_line(line,days) if not re.search(r'\d{1,2}\s*[-–]\s*\d{1,2}\s+[a-z]+|\b(?:et|ou)\s+\d{1,2}\s+[a-z]+',n) else None
+                              if active: phase_dates.append(str(active))
+                              continue
+                          if re.fullmatch(r'(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s+\d{1,2}\s+[a-zàéû]+(?:\s+20\d{2})?',line,re.I): active=date_on_line(line,days); context=True; continue
+                          if not context: continue
+                          override=re.search(r'\[([^\]]+)\]',line); d=date_on_line(override[1],days) if override else active
+                          if not d: continue
+                          line=re.sub(r'\[[^\]]+\]','',line).strip()
+                          line=re.sub(r'\s*\((?:SLM|D[123]|U20)\)','',line,flags=re.I)
+                          if re.fullmatch(r'\d{1,2}\s*[hH:]\s*\d{2}\s*[:–-]\s*.+',line):
+                              tm=re.match(r'(\d{1,2}\s*[hH:]\s*\d{2})\s*[:–-]\s*(.+)',line); line=tm[2]+' '+tm[1]
+                          mid=re.fullmatch(r'([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ .’\'\-/]{1,49}?)\s+(\d{1,2})\s*[-–]\s*(\d{1,2})(?:prl|tab|\s+a\.p\.|\s+t\.a\.b\.)?\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ .’\'\-/]{1,49}?)(?:\s*\([^)]*\))?',line,re.I)
+                          if mid and d==day:
+                              scores.append(('Coupe de France de hockey',mid[1],int(mid[2]),mid[4],int(mid[3]),source_url,'')); continue
+                          match=re.fullmatch(r'([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ /.’\'\-]{1,49}?)\s+[-–—]\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ /.’\'\-]{1,49}?)(?:\s+(\d{1,2})\s*[-–]\s*(\d{1,2})(?:\s+(?:a\.p\.|t\.a\.b\.))?\s*(?:\([^)]*\))?)?(?:\s+(?:à\s+)?(\d{1,2}\s*[hH:]\s*\d{2}))?',line)
+                          if not match: continue
+                          h,a=match[1].strip(),match[2].strip()
+                          if any(re.search(r'\b(classement|coupe|finale|phase|hockey france|programme|journee|resultats)\b',norm(t)) for t in (h,a)): continue
+                          if d==day and match[3] and match[4]: scores.append(('Coupe de France de hockey',h,int(match[3]),a,int(match[4]),source_url,''))
+                          elif d>=today and not match[3]:
+                              rows.append({'sport':'Hockey, coupe de France','date':str(d),'match':h+' contre '+a,'horaire_source':match[5] or '', 'source':source_url,'verifie_le':str(today)})
+              # Only genuinely dated fixtures are announced; no fabricated fixtures from the round dates.
+              allrows,dup=v13_agenda(data['prochains_matchs_clubs']+rows); data['prochains_matchs_clubs']=allrows
+              data['memoire_agenda_v11']['matchs'],_=v13_agenda(data['memoire_agenda_v11']['matchs']+rows)
+              diag['coupe_hockey']={'agenda_recupere':len(rows)-dup if len(rows)>=dup else 0,'scores_recuperes':len(scores),'dates_tour_identifiees':sorted(set(phase_dates)),'statut':'affiches datées récupérées' if rows else 'aucune nouvelle affiche datée disponible'}
+              return scores
+
+          V15_PRONONCIATION={'Réalmont':'Ré-al-mon','Ille':'Il','Bélougas':'Bé-lou-gas','VARL':'Villegailhenc-Aragon','MSB':'Le Mans Sarthe Basket'}
+          def v15_tts(texte):
+              for name,spoken in V15_PRONONCIATION.items(): texte=re.sub(r'(?<!\w)'+re.escape(name)+r'(?!\w)',spoken,texte,flags=re.I)
+              return texte
+
+          def v15_enrichir(raw,data,protected):
+              diag=data['diagnostic_v15']={'poules':{},'scores_secours':[],'recherche_secours':[],'coupe_hockey':{},'mma_confirmes':[],'agenda_corrige':[],'commentaires_proteges':[],'prononciation':V15_PRONONCIATION}
+              v15_reconcile_europe(raw,data,diag)
+              today=datetime.fromisoformat(data['date']).date(); day=today-timedelta(days=1); arts=v13_articles(raw)
+              existing={v13_pair(v13_comp(m[1]),m[2],m[4]):s for s in data['scores_clubs_identifies'] if (m:=V13_SCORE.fullmatch(s))}
+              def add(c,phrase,source):
+                  if phrase not in protected.setdefault(c,[]): protected[c].append(phrase); diag['commentaires_proteges'].append({'competition':c,'phrase':phrase,'source':source})
+              def insert(c,h,x,a,y,source,ot=''):
+                  k=v13_pair(c,h,a); score=f'{v13_label(c,c)} : {h} {x}, {a} {y}.'
+                  if k in existing:
+                      m=V13_SCORE.fullmatch(existing[k]); prev=(int(m[3]),int(m[5])); curr=(x,y) if v13_team(m[2],c)==v13_team(h,c) else (y,x)
+                      if prev!=curr: data['diagnostic_v14']['conflits_scores'].append({'match':k,'scores':[existing[k],score]}); return
+                  else:
+                      existing[k]=score; data['scores_clubs_identifies'].append(score); diag['scores_secours'].append({'score':score,'source':source})
+                  if ot: add(c,'La rencontre s’est décidée en prolongation.' if ot=='a.p.' else 'La rencontre s’est décidée aux tirs au but.',source)
+                  for e in data['diagnostic_v14']['matchs_prioritaires_attendus']:
+                      if e['competition']==c and v13_pair(c,*e['match'].split(' / ',1))==k: e['score']=existing[k]
+              for r in list(v15_hockey_international(raw,data,diag))+list(v15_press_handball(raw,data))+v15_coupe_hockey(raw,data,diag): insert(*r)
+              # Reconcile the previous audit before allowing any missing-score language. Unresolved fixtures remain visible in JSON, not in the spoken journal.
+              unresolved=[]
+              for e in data['diagnostic_v14']['matchs_prioritaires_attendus']:
+                  if not e.get('score'): unresolved.append(e)
+                  diag['recherche_secours'].append({'competition':e['competition'],'match':e['match'],'score':e.get('score'),'statut':'résolu' if e.get('score') else 'non résolu après sources disponibles'})
+              data['diagnostic_v14']['favoris_non_resolus']=unresolved; data['diagnostic_v13']['favoris_score_manquant']=unresolved
+              for k in protected: protected[k]=[p for p in protected[k] if 'reste à confirmer' not in p]
+              data['diagnostic_v13']['commentaires']=[e for e in data['diagnostic_v13']['commentaires'] if 'reste à confirmer' not in e.get('phrase','')]
+              # Preserve verifiable comments and a named quote from yesterday's fixture.
+              for art in arts:
+                  if datetime.fromisoformat(art['publication']).date()!=day: continue
+                  n=keyteam(art['titre']); med=keyteam(art['media']); t=art['titre']
+                  if med=='l equipe' and 'estelle nze minko' in n and 'allemagne' in n and 'defaite des bleues' in n and any(e['competition']=='Équipe de France de handball' and e.get('score') for e in data['diagnostic_v14']['matchs_prioritaires_attendus']):
+                      q=re.search(r'«\s*([^»]{5,150})\s*»',t)
+                      if q: add('Équipe de France de handball',f'Après la rencontre, Estelle Nze Minko confie à L’Équipe : « {q[1].strip()} ».',art)
+                  if med=='equipe france fr' and 'matias bachelet signe un double' in n and 'remportent le tournoi de miskolc' in n and any('Ukraine' in s and 'France' in s for s in data['scores_clubs_identifies']): add('Équipe de France de hockey','Matias Bachelet signe un doublé et les Bleus remportent le tournoi de Miskolc, selon Equipe-France.fr.',art)
+                  if med=='l equipe' and 'asvel' in n and 'paris' in n and 'crise' in n and any('Lyon-Villeurbanne' in s and 'Paris' in s for s in data['scores_clubs_identifies']): add('Betclic Élite','L’Équipe souligne les difficultés de l’ASVEL, notamment son manque d’énergie et de discipline.',art)
+              # MSB: match competition must be read from official page context, not the default Betclic category.
+              msb=next((p for p in raw['pages'] if p['source']=='MSB'),{})
+              for f in data['prochains_matchs_clubs']+data['memoire_agenda_v11']['matchs']:
+                  if f.get('club')!='MSB' or ' contre ' not in f.get('match',''): continue
+                  opp=next((t for t in f['match'].split(' contre ') if v13_team(t,'Betclic Élite') not in ('le mans','mans','msb')),None)
+                  if not opp: continue
+                  for m in re.finditer(r'(?im)^EuroCup\s*\n([^\n]+)\nVS\s+MSB\s*\n([^\n]+)',msb.get('extrait','')):
+                      if keyteam(m[1])==keyteam(opp) and date_on_line(m[2],[datetime.fromisoformat(f['date']).date()]) and f['sport']!='Basketball, EuroCup':
+                          f['sport']='Basketball, EuroCup'; diag['agenda_corrige'].append(dict(f)); break
+              # Confirm future bouts from the official athlete profile, not an old fight history or a vague headline.
+              fighters={'Imavov - UFC profil':'Nassourdine Imavov','Gane - UFC profil':'Ciryl Gane','Saint Denis - UFC profil':'Benoît Saint Denis'}
+              for p in raw['pages']:
+                  name=fighters.get(p['source']); tx=p.get('extrait','')
+                  if not name or not re.search(r'Upcoming fight',tx,re.I): continue
+                  m=re.search(r'Upcoming fight\s*\n([^\n]+)\s*\nvs\.?\s*\n([^\n]+)\s*\n([A-Za-z]{3,9}\.?\s+\d{1,2},\s+20\d{2})',tx,re.I)
+                  if not m: continue
+                  try: d=datetime.strptime(m[3].replace('.',''),'%b %d, %Y').date()
+                  except ValueError:
+                      try: d=datetime.strptime(m[3].replace('.',''),'%B %d, %Y').date()
+                      except ValueError: continue
+                  if not today<=d<=today+timedelta(days=180): continue
+                  if keyteam(m[1]) in (keyteam(name),keyteam(name.split()[-1])): opponent=m[2]
+                  elif keyteam(m[2]) in (keyteam(name),keyteam(name.split()[-1])): opponent=m[1]
+                  else: continue
+                  official=re.search(r'(?im)^([^\n]{5,200}(?:Title|Championship)[^\n]{5,200})$',tx); full=None
+                  # Match a full opponent name in a dated press title and official profile surname.
+                  for a in arts:
+                      n=keyteam(a['titre']); med=keyteam(a['media'])
+                      if keyteam(name.split()[-1]) not in n or keyteam(opponent) not in n or med not in ('l equipe','ouest france','rmc sport','equipe france fr','la sueur','actu mma','actumma'): continue
+                      mm=re.search(r'\b([A-ZÀ-ÿ][a-zà-ÿ\-]+\s+'+re.escape(opponent)+r')\b',a['titre']); full=mm[1] if mm else full
+                  if not full and len(opponent.split())>=2: full=opponent
+                  if not full: continue
+                  enjeu=''
+                  if official and keyteam(name.split()[-1]) in keyteam(official[1]) and keyteam(opponent) in keyteam(official[1]) and 'middleweight title' in norm(official[1]): enjeu='titre des poids moyens'
+                  row={'date':str(d),'combattant':name,'adversaire':full,'organisation':'UFC','enjeu':enjeu,'source':p['url'],'annonce_officielle':True}
+                  if not any(keyteam(f['combattant'])==keyteam(name) and f['date']==str(d) for f in data['agenda_mma']): data['agenda_mma'].append(row)
+                  diag['mma_confirmes'].append(row)
+              # Suppress the vague MMA news when the confirmed announcement will carry the information.
+              data['titres_recents']=[a for a in data['titres_recents'] if not any(keyteam(f['combattant'].split()[-1]) in keyteam(a['titre']) and re.search(r'\b(ceinture|titre|retour|combat)\b',keyteam(a['titre'])) for f in diag['mma_confirmes'])]
+              v15_euro_ranks(raw,data,diag)
+              return protected
+
+          def v15_ranks_radio(data,old,current):
+              out={}
+              for tab in data.get('classements_europe_v15',[]):
+                  comp=tab['competition']; group=tab['groupe']; rows=tab['equipes']; key='table|'+norm(comp)+'|'+norm(group)
+                  snapshot=[[r['rang'],v15_euro_team(r['equipe']),r['points']] for r in rows]; current[key]=snapshot
+                  if old.get(key)==snapshot: continue
+                  prior={r[1]:(r[0],r[2]) for r in old.get(key,[]) if isinstance(r,list) and len(r)==3}
+                  leader=rows[0]; french=[r for r in rows[1:] if v15_euro_team(r['equipe']) in V15_FRENCH and (prior.get(v15_euro_team(r['equipe']))!=(r['rang'],r['points']))]
+                  msg=f"Dans la {group.lower()}, {club_nom_radio(leader['equipe'],comp)} mène avec {leader['points']} points"
+                  if french: msg+= ' ; '+', '.join(f"{club_nom_radio(r['equipe'],comp)}, {r['rang']}e avec {r['points']} points" for r in french)
+                  out.setdefault(comp,[]).append(msg+'.')
+              return {k:' '.join(v) for k,v in out.items()}
+
           if __name__=='__main__':
               from google import genai
               raw=json.loads(Path('donnees-france.json').read_text(encoding='utf-8'))
@@ -3652,8 +4022,12 @@ jobs:
               protected_v13=v13_enrichir(raw,data)
               hockey_rangs_v12(raw,data)
               protected_v13=v14_enrichir(raw,data,protected_v13)
+              protected_v13=v15_enrichir(raw,data,protected_v13)
               data['reactions_favoris']=reactions_after_match(raw,datetime.fromisoformat(data['date_resultats']).date(),data['scores_clubs_identifies'])
               complements,preuves_complements=complements_verifies(raw,data)
+              for reaction in data['reactions_favoris']:
+                  c=v13_comp(reaction['competition']); k=famille_fr(reaction['competition'])+'|'+c
+                  complements.setdefault(k,[]).append(reaction_radio(reaction))
               extra,preuves_extra=faits_v12(raw,data)
               for k,phrases in extra.items():
                   complements.setdefault(k,[]).extend(p for p in phrases if p not in complements[k])
@@ -3669,6 +4043,8 @@ jobs:
               radio_data,current_classements,classements_inchanges=donnees_radio(data,old_classements)
               consequences,snapshots,diagnostic_consequences=consequences_classement(raw,data,old_classements)
               current_classements.update(snapshots)
+              europe_digest=v15_ranks_radio(data,old_classements,current_classements)
+              consequences.update(europe_digest)
               data['consequences_classement']=diagnostic_consequences
               data['classements_inchanges']=classements_inchanges
               historique=historique_charge(data['date'])
@@ -3678,7 +4054,7 @@ jobs:
               data['actualites_deja_diffusees']=exclus
               Path('donnees-compactes-france.json').write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding='utf-8')
               Path('rapport-france.txt').open('a', encoding='utf-8').write('\nSCORES STRUCTURES DE LA VEILLE (non exhaustifs)\n'+'\n'.join(data['scores_clubs_identifies'])+'\n\nCLASSEMENTS ET MATCHS DU JOUR IDENTIFIES PAR LE PARSEUR\n'+json.dumps({'classements':data['classements_clubs'],'leaders_championnats':data.get('leaders_championnats',[]),'reactions_favoris':data.get('reactions_favoris',[]),'classement_top14':data['classement_top14'],'agenda':data['prochains_matchs_clubs'],'agenda_international':data['agenda_international'],'classements_internationaux':data['classements_internationaux']},ensure_ascii=False,indent=2)+'\n')
-              print('FRANCE V14 :',len(data['titres_recents']),'titres,',len(data['extraits_a_verifier']),'extraits,',len(data['scores_clubs_identifies']),'scores identifiés',flush=True)
+              print('FRANCE V15 :',len(data['titres_recents']),'titres,',len(data['extraits_a_verifier']),'extraits,',len(data['scores_clubs_identifies']),'scores identifiés',flush=True)
               radio_data['titres_recents']=sorted(data['titres_recents'],key=lambda a:(not favori_actualite(a),not ('handball' in norm(a.get('theme','')) and re.search(r'bleues|equipe de france|euro feminin',norm(a['titre'])))))
               # Reclasser les titres explicites avant leur distribution dans les rubriques.
               for a in radio_data['titres_recents']:
@@ -3692,13 +4068,20 @@ jobs:
               for fight in list(radio_data.get('agenda_mma',[])):
                   if fight['date']>str(datetime.fromisoformat(data['date']).date()+timedelta(days=1)) and any(norm(fight['combattant']) in norm(r['texte']) and norm(fight['adversaire']) in norm(r['texte']) and fight['date'] in r['texte'] for r in historique): radio_data['agenda_mma'].remove(fight)
               sections=sections_fr(radio_data)
+              for key in list(sections):
+                  if key in ('basket|Autres actualités du basket','basket|Euroligue'):
+                      sections[key]['actualites']=[a for a in sections[key]['actualites'] if not ('vezenkov' in norm(a['titre']) and 'olympiakos' in norm(a['titre']) and 'panathina' in norm(a['titre']))]
+              # Une poule vérifiée peut être actualisée même un jour sans score.
+              for comp in europe_digest:
+                  key='rugby15|'+comp
+                  if key not in sections: sections[key]={'scores':[],'classements':[],'agenda':[],'actualites':[],'scores_radio':'','favoris_radio':'','transition':comp,'date_diffusion':data['date'],'date_resultats':data['date_resultats']}
               # Créer une rubrique même lorsque seul un commentaire vérifié est disponible.
               for key,phrases in complements.items():
                   if phrases and key not in sections:
                       fam,c=key.split('|',1)
                       sections[key]={'scores':[],'classements':[],'agenda':[],'actualites':[],'scores_radio':'','favoris_radio':'','transition':c,'date_diffusion':data['date'],'date_resultats':data['date_resultats']}
               famorder=('rugby15','rugby13','hockey','basket','handball','hiver','cyclisme','mma','footus','autres')
-              sections=dict(sorted(sections.items(),key=lambda kv:famorder.index(kv[0].split('|')[0])))
+              sections=dict(sorted(sections.items(),key=lambda kv:(famorder.index(kv[0].split('|')[0]), {'Top 14':0,'Pro D2':1,'Nationale':2,'Champions Cup':3,'Challenge Cup':4}.get(kv[0].split('|',1)[1],5))))
               paires=set()
               for x in data['scores_clubs_identifies']:
                   m=re.fullmatch(r'(.+?) : (.+?) (\d{1,3}), (.+?) (\d{1,3})\.',x)
@@ -3708,7 +4091,7 @@ jobs:
               d=datetime.fromisoformat(data['date'])
               intro=f'Bonjour et bienvenue dans Le Réveil Sports France du {d.day} '+MONTHS[d.month-1].replace('fevrier','février').replace('aout','août').replace('decembre','décembre')+f' {d.year}.'
               commentaires=proteger_favoris(sections,commentaires)
-              commentaires={k:[p for p in v if not v14_vague(p) and not (k.startswith('rugby13|') and v14_to(p))] for k,v in commentaires.items()}
+              commentaires={k:[p for p in v if 'reste à confirmer' not in p and not v14_vague(p) and not (k.startswith('rugby13|') and v14_to(p))] for k,v in commentaires.items()}
               commentaires={k:[p for p in v if not any(meme_sujet(p,q) for q in complements.get(k,[]))] for k,v in commentaires.items()}
               # Les introductions sont fournies par les rubriques, pas par les commentaires.
               commentaires={k:[re.sub(r"^(?:En (?:Top 14|Pro D2|Nationale|Champions Cup|Challenge Cup|Super League)|Place au (?:basket|handball|rugby))[,.:]\s*", "", p, flags=re.I) for p in v] for k,v in commentaires.items()}
@@ -3718,8 +4101,10 @@ jobs:
               omitted=[x for x in data['scores_clubs_identifies'] if x not in scores_sections]
               if omitted: raise RuntimeError('Résultats absents des rubriques : '+str(omitted))
               if data['diagnostic_v14']['conflits_scores']: raise RuntimeError('Scores contradictoires : '+str(data['diagnostic_v14']['conflits_scores']))
+              data['diagnostic_v15']['controle_final']={'scores_verifies':len(scores_sections),'favoris_non_resolus':data['diagnostic_v14']['favoris_non_resolus'],'poules_non_couvertes':{c:x['poules_attendues']-x['poules_verifiees'] for c,x in data['diagnostic_v15']['poules'].items()},'coupe_hockey':data['diagnostic_v15']['coupe_hockey'],'transitions':list(dict.fromkeys(k.split('|')[0] for k in audit)),'statut':'partielle' if data['diagnostic_v14']['favoris_non_resolus'] or (data['diagnostic_v15']['coupe_hockey']['dates_tour_identifiees'] and not data['diagnostic_v15']['coupe_hockey']['agenda_recupere'] and not data['diagnostic_v15']['coupe_hockey']['scores_recuperes']) or any(x['poules_verifiees']<x['poules_attendues'] for x in data['diagnostic_v15']['poules'].values()) else 'scores et poules identifiés couverts'}
+              if re.search(r'Le résultat de .{1,100} reste à confirmer',texte,re.I): raise RuntimeError('Un résultat non vérifié ne doit pas être diffusé.')
               data['diagnostic_v14']['couverture_finale']={'scores_source':len(data['scores_clubs_identifies']),'scores_controles':len(scores_sections),'scores_absents':omitted,'favoris_non_resolus':data['diagnostic_v14']['favoris_non_resolus'],'statut_couverture':'partielle' if data['diagnostic_v14']['favoris_non_resolus'] else 'tous les matchs prioritaires identifiés sont couverts'}
-              mode+="-chronique-v14"
+              mode+="-chronique-v15"
               data["diagnostic_v13"]["mots_journal"]=len(texte.split())
               Path("donnees-compactes-france.json").write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf-8")
               # Mémoriser seulement les commentaires réellement présents dans le journal final.
@@ -3733,7 +4118,7 @@ jobs:
                   if fight["combattant"] in texte and fight["adversaire"] in texte: historique.append({"date":data["date"],"texte":f"Annonce combat {fight['combattant']} {fight['adversaire']} {fight['date']}","cle":""})
               historique=nettoyer_historique(historique)
               Path('historique-actualites-france.json').write_text(json.dumps(historique+[{'type':'classements_v4','date':data['date'],'valeurs':dict(old_classements,**current_classements)},data['memoire_agenda_v11']],ensure_ascii=False,indent=2),encoding='utf-8')
-              Path('controle-editorial-france.json').write_text(json.dumps({'version_programme':'France V14','mode':mode,'diagnostic_v13':data['diagnostic_v13'],'diagnostic_v14':data['diagnostic_v14'],'collecte':raw['collecte'],'historique_30j_entrees':len(historique),'classements_inchanges_non_diffuses':classements_inchanges,'euroligue_exclusions':data['euroligue_exclusions'],'actualites_deja_diffusees':exclus,'rubriques':audit,'consequences_classement':diagnostic_consequences,'diagnostic_hockey_france':diag_hockey,'agenda_recupere_v11':data['agenda_recupere_v11'],'diagnostic_agenda_v12':data['diagnostic_agenda_v12'],'diagnostic_hockey_national_v12':data['diagnostic_hockey_national_v12'],'diagnostic_mma_v12':data['diagnostic_mma_v12'],'complements_verifies':preuves_complements,'leaders_championnats':data.get('leaders_championnats',[]),'reactions_favoris':data.get('reactions_favoris',[]),'mots':len(texte.split()),'courses_biathlon':len(data.get('biathlon_courses',[])),'agenda_biathlon':len(data.get('agenda_biathlon',[])),'combats_mma':len(data.get('combats_mma',[])), 'statut_ufc':raw.get('mma_ufc',{}).get('status','non_collecte'),'statut_pfl':raw.get('mma_pfl',{}).get('status','non_collecte'),'agenda_pfl':[a for a in data.get('agenda_mma',[]) if a.get('organisation')=='PFL'],'classement_top14_equipes':len(data.get('classement_top14',[])),'sources_en_erreur':[p['source'] for p in raw['pages'] if p.get('status')=='erreur'],'classements_fraicheur_verifiee':[r for r in data['classements_clubs'] if r.get('fraicheur_verifiee')],'classements_non_verifies':data.get('classements_non_verifies',[]),'classements_sans_date_source':[r['club'] for r in data['classements_clubs'] if not r.get('fraicheur_verifiee') and not re.search(r'\d{1,2}/\d{1,2}',r.get('mise_a_jour_source',''))]},ensure_ascii=False,indent=2),encoding='utf-8')
+              Path('controle-editorial-france.json').write_text(json.dumps({'version_programme':'France V15','mode':mode,'diagnostic_v13':data['diagnostic_v13'],'diagnostic_v14':data['diagnostic_v14'],'diagnostic_v15':data['diagnostic_v15'],'collecte':raw['collecte'],'historique_30j_entrees':len(historique),'classements_inchanges_non_diffuses':classements_inchanges,'euroligue_exclusions':data['euroligue_exclusions'],'actualites_deja_diffusees':exclus,'rubriques':audit,'consequences_classement':diagnostic_consequences,'diagnostic_hockey_france':diag_hockey,'agenda_recupere_v11':data['agenda_recupere_v11'],'diagnostic_agenda_v12':data['diagnostic_agenda_v12'],'diagnostic_hockey_national_v12':data['diagnostic_hockey_national_v12'],'diagnostic_mma_v12':data['diagnostic_mma_v12'],'complements_verifies':preuves_complements,'leaders_championnats':data.get('leaders_championnats',[]),'reactions_favoris':data.get('reactions_favoris',[]),'mots':len(texte.split()),'courses_biathlon':len(data.get('biathlon_courses',[])),'agenda_biathlon':len(data.get('agenda_biathlon',[])),'combats_mma':len(data.get('combats_mma',[])), 'statut_ufc':raw.get('mma_ufc',{}).get('status','non_collecte'),'statut_pfl':raw.get('mma_pfl',{}).get('status','non_collecte'),'agenda_pfl':[a for a in data.get('agenda_mma',[]) if a.get('organisation')=='PFL'],'classement_top14_equipes':len(data.get('classement_top14',[])),'sources_en_erreur':[p['source'] for p in raw['pages'] if p.get('status')=='erreur'],'classements_fraicheur_verifiee':[r for r in data['classements_clubs'] if r.get('fraicheur_verifiee')],'classements_non_verifies':data.get('classements_non_verifies',[]),'classements_sans_date_source':[r['club'] for r in data['classements_clubs'] if not r.get('fraicheur_verifiee') and not re.search(r'\d{1,2}/\d{1,2}',r.get('mise_a_jour_source',''))]},ensure_ascii=False,indent=2),encoding='utf-8')
               if not texte.startswith(intro) or 'Le Réveil Sports US' in texte:
                   raise RuntimeError('Identité du journal France incorrecte : publication interdite.')
               Path('journal-france.txt').write_text(texte,encoding='utf-8')
@@ -3748,7 +4133,7 @@ jobs:
               for name,segment in segments:
                   for tentative in range(3):
                       try:
-                          interaction=client.interactions.create(model='gemini-3.8-flash-tts',input=[{'type':'user_input','content':[{'type':'text','text':segment,'annotations':[{'type':'speech_metadata','style':'Journaliste sportif de radio française, diction naturelle et posée, articulation claire des noms propres et des scores. Respecter le français de France, les élisions et les liaisons. Lire les noms de clubs comme dans une conversation sportive, sans épeler les noms ni les sigles usuels. Prononcer KO comme K-O, TKO comme T-K-O, XIII comme treize, XV comme quinze, et PSG comme P-S-G. Respecter les liaisons, marquer une courte pause entre les rencontres et une pause plus nette entre les sports. Intonations variées, sans précipitation ni emphase artificielle. Lire exactement le texte sans ajouter de faits.'}]}]}],response_format={'type':'audio'},generation_config={'speech_config':[{'voice':'Charon'}]})
+                          interaction=client.interactions.create(model='gemini-3.8-flash-tts',input=[{'type':'user_input','content':[{'type':'text','text':v15_tts(segment),'annotations':[{'type':'speech_metadata','style':'Journaliste sportif de radio française, diction naturelle et posée, articulation claire des noms propres et des scores. Respecter le français de France, les élisions et les liaisons. Lire les noms de clubs comme dans une conversation sportive, sans épeler les noms ni les sigles usuels. Prononcer KO comme K-O, TKO comme T-K-O, XIII comme treize, XV comme quinze, et PSG comme P-S-G. Respecter les liaisons, marquer une courte pause entre les rencontres et une pause plus nette entre les sports. Intonations variées, sans précipitation ni emphase artificielle. Lire exactement le texte sans ajouter de faits. Les graphies phonétiques du dictionnaire sont intentionnelles : Ré-al-mon se prononce en trois syllabes, sans t final et sans dire réellement ; ne jamais corriger les noms propres. Marquer une pause à chaque nouveau paragraphe.'}]}]}],response_format={'type':'audio'},generation_config={'speech_config':[{'voice':'Charon'}]})
                           src=Path('audio-'+name+'-source.wav'); dest=Path('audio-'+name+'.wav')
                           src.write_bytes(base64.b64decode(interaction.output_audio.data))
                           subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-y','-i',str(src),'-ac','1','-ar','24000','-c:a','pcm_s16le',str(dest)],check=True)
@@ -3772,13 +4157,13 @@ jobs:
                   Path('episode.mp3').unlink(missing_ok=True)
                   raise RuntimeError('Durée hors limite : pas de publication.')
           PY
-      - name: Identifier les fichiers France V14
+      - name: Identifier les fichiers France V15
         if: success()
         run: |
           python - <<'PY'
           import os, json
           from pathlib import Path
-          identite = {'version_programme': 'France V14', 'depot': os.environ['GITHUB_REPOSITORY'], 'commit': os.environ['GITHUB_SHA'], 'run_id': os.environ['GITHUB_RUN_ID']}
+          identite = {'version_programme': 'France V15', 'depot': os.environ['GITHUB_REPOSITORY'], 'commit': os.environ['GITHUB_SHA'], 'run_id': os.environ['GITHUB_RUN_ID']}
           for nom in ('controle-editorial-france.json', 'diagnostic-sources-sportives.json', 'donnees-compactes-france.json'):
               p = Path(nom)
               d = json.loads(p.read_text(encoding='utf-8'))
