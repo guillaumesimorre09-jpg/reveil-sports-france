@@ -13,14 +13,14 @@ concurrency:
 
 jobs:
   preparer:
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && startsWith(github.event.workflow_run.display_title, 'France diffusion — '))
     runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: write
     steps:
       - name: Recuperer le depot
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: main
 
@@ -32,16 +32,18 @@ jobs:
           set -euo pipefail
           RUN_ID="$SOURCE_RUN"
           if [ -z "$RUN_ID" ]; then
-            RUN_ID=$(gh run list --workflow test-podcast-france-v2.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+            RUN_ID=$(gh run list --workflow test-podcast-france-v2.yml --branch main --status success --limit 50 --json databaseId,displayTitle,createdAt | python3 -c 'import sys,json; from datetime import datetime,time; from zoneinfo import ZoneInfo; p=ZoneInfo("Europe/Paris"); n=datetime.now(p); rows=json.load(sys.stdin); print(next((r["databaseId"] for r in rows if r["displayTitle"].startswith("France diffusion — ") and (d:=datetime.fromisoformat(r["createdAt"].replace("Z","+00:00")).astimezone(p)).date()==n.date() and d.time()>=time(6,30)),""))')
           fi
           test -n "$RUN_ID" || { echo 'Aucun test France reussi trouve'; exit 1; }
           mkdir -p "$RUNNER_TEMP/podcast-france"
           gh run download "$RUN_ID" --name Podcast-France-V2 --dir "$RUNNER_TEMP/podcast-france"
           test -s "$RUNNER_TEMP/podcast-france/episode.mp3"
+          gh run view "$RUN_ID" --json conclusion,headBranch,displayTitle,createdAt > "$RUNNER_TEMP/podcast-france/run.json"
+          echo "$RUN_ID" > "$RUNNER_TEMP/podcast-france/run-id.txt"
           gh run view "$RUN_ID" --json createdAt --jq '.createdAt' > "$RUNNER_TEMP/podcast-france/date.txt"
 
       - name: Installer les outils de publication
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.11'
       - run: |
@@ -55,7 +57,7 @@ jobs:
           python <<'PY'
           import os, json, shutil, subprocess
           from pathlib import Path
-          from datetime import datetime, timezone
+          from datetime import datetime, timezone, time as walltime
           from zoneinfo import ZoneInfo
           from email.utils import format_datetime
           import xml.etree.ElementTree as ET
@@ -63,13 +65,22 @@ jobs:
 
           base = 'https://guillaumesimorre09-jpg.github.io/reveil-sports-france/'
           title = 'Le Réveil Sports France'
-          description = ('Journal quotidien en français : rugby à XV et à XIII, hockey sur glace, basketball, handball, cyclisme, biathlon, sports d’hiver et MMA. Résultats, actualités et rendez-vous des clubs et sportifs favoris. Narration par une voix de synthèse.')
+          description = ('Journal quotidien en français : rugby à XV et à XIII, hockey sur glace, basketball, handball, cyclisme, biathlon, Perrine Laffont et MMA. Résultats, actualités et rendez-vous des clubs et sportifs favoris. Narration par une voix de synthèse.')
           src = Path(os.environ['RUNNER_TEMP']) / 'podcast-france'
           site = Path('podcast-public')
           episodes = site / 'episodes'
           episodes.mkdir(parents=True, exist_ok=True)
           stamp = datetime.fromisoformat(json.loads((src/'donnees-france.json').read_text(encoding='utf-8'))['collecte'])
-          day = stamp.astimezone(ZoneInfo('Europe/Paris')).date()
+          paris=ZoneInfo('Europe/Paris')
+          now=datetime.now(paris)
+          stamp=stamp.astimezone(paris)
+          control=json.loads((src/'controle-editorial-france.json').read_text(encoding='utf-8'))
+          run=json.loads((src/'run.json').read_text(encoding='utf-8'))
+          created=datetime.fromisoformat(run['createdAt'].replace('Z','+00:00')).astimezone(paris)
+          if os.environ.get('GITHUB_REPOSITORY')!='guillaumesimorre09-jpg/reveil-sports-france': raise ValueError('Mauvais dépôt')
+          if not (run['conclusion']=='success' and run['headBranch']=='main' and run['displayTitle'].startswith('France diffusion — ') and control.get('publication_autorisee') is True and control.get('version_programme')=='France V16' and str(control.get('run_id'))==(src/'run-id.txt').read_text().strip()): raise ValueError('Artefact privé, ancien ou non autorisé')
+          if not (now.date()==stamp.date()==created.date() and walltime(6,30)<=created.time() and walltime(6,30)<=stamp.time() and walltime(6,30)<=now.time() and created<=stamp<=now): raise ValueError('Date ou heure officielle invalide : pas de publication')
+          day=stamp.date()
           name = day.isoformat()
           duration = float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','default=noprint_wrappers=1:nokey=1',str(src/'episode.mp3')]))
           if not 0 < duration <= 600:
@@ -78,7 +89,7 @@ jobs:
           meta = episodes / (name+'.json')
           if not dest.exists() or not meta.exists():
               shutil.copyfile(src/'episode.mp3',dest)
-              meta.write_text(json.dumps({'date':stamp.isoformat(),'duration':round(duration),'title':title+' — '+day.strftime('%d/%m/%Y')},ensure_ascii=False),encoding='utf-8')
+              meta.write_text(json.dumps({'date':now.isoformat(),'collecte':stamp.isoformat(),'duration':round(duration),'title':title+' — '+day.strftime('%d/%m/%Y')},ensure_ascii=False),encoding='utf-8')
           files = sorted(episodes.glob('????-??-??.mp3'),reverse=True)
           for old in files[30:]:
               old.unlink()
