@@ -31,7 +31,7 @@ jobs:
         run: |
           python3 <<'PY'
           import os, json, subprocess, time
-          from datetime import datetime
+          from datetime import datetime, time as walltime
           from zoneinfo import ZoneInfo
           from urllib.request import urlopen
           import xml.etree.ElementTree as ET
@@ -40,7 +40,11 @@ jobs:
           now = datetime.now(paris)
           day = now.date().isoformat()
           print('Date et heure de Paris :', now.isoformat(), flush=True)
+          if now.time() < walltime(6,30):
+              print('Avant 06:30 Paris : aucune génération ni publication.',flush=True)
+              raise SystemExit(0)
           repo = os.environ['REPO']
+          if repo!='guillaumesimorre09-jpg/reveil-sports-france': raise SystemExit('Mauvais dépôt')
           owner, name = repo.split('/')
           url = f'https://{owner.lower()}.github.io/{name}/feed.xml'
           gen_workflow = 'test-podcast-france-v2.yml'
@@ -58,11 +62,13 @@ jobs:
                   return False
 
           def runs(workflow):
-              data = subprocess.check_output(['gh','run','list','--repo',repo,'--workflow',workflow,'--branch','main','--limit','50','--json','databaseId,status,conclusion,createdAt'], text=True)
-              return [r for r in json.loads(data) if datetime.fromisoformat(r['createdAt'].replace('Z','+00:00')).astimezone(paris).date().isoformat() == day]
+              data = subprocess.check_output(['gh','run','list','--repo',repo,'--workflow',workflow,'--branch','main','--limit','50','--json','databaseId,status,conclusion,createdAt,displayTitle'], text=True)
+              return [r for r in json.loads(data) if datetime.fromisoformat(r['createdAt'].replace('Z','+00:00')).astimezone(paris).date().isoformat() == day and (workflow != gen_workflow or (r['displayTitle'].startswith('France diffusion — ') and datetime.fromisoformat(r['createdAt'].replace('Z','+00:00')).astimezone(paris).time() >= walltime(6,30)))]
 
           def dispatch(workflow):
-              subprocess.run(['gh','workflow','run',workflow,'--repo',repo,'--ref','main'],check=True)
+              cmd=['gh','workflow','run',workflow,'--repo',repo,'--ref','main']
+              if workflow==gen_workflow: cmd+=['-f','publier=true']
+              subprocess.run(cmd,check=True)
 
           def decision(generation, publication):
               if any(r['status'] != 'completed' for r in generation+publication):
@@ -78,7 +84,7 @@ jobs:
           republished = False
           grace_until = 0
           deadline = time.monotonic() + 46*60
-          while time.monotonic() < deadline:
+          while time.monotonic() < deadline and datetime.now(paris).date().isoformat()==day:
               if published():
                   print('Episode du jour deja publie : aucun nouvel appel Gemini.', flush=True)
                   break
