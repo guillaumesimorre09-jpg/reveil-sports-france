@@ -3925,9 +3925,21 @@ jobs:
                           line=re.sub(r'\s*\((?:SLM|D[123]|U20)\)','',line,flags=re.I)
                           if re.fullmatch(r'\d{1,2}\s*[hH:]\s*\d{2}\s*[:–-]\s*.+',line):
                               tm=re.match(r'(\d{1,2}\s*[hH:]\s*\d{2})\s*[:–-]\s*(.+)',line); line=tm[2]+' '+tm[1]
+                          # V17 correctif 1: the format "club - club score t.a.b." must be parsed before the score-in-middle format.
+                          # Otherwise the suffix can be misread as the visiting team.
+                          end_score=re.fullmatch(r"([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ .’'/\-]{1,49}?)\s+[-–—]\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ .’'/\-]{1,49}?)\s+(\d{1,2})\s*[-–]\s*(\d{1,2})(?:\s*(prl|tab|a\.p\.|t\.a\.b\.))?\s*(?:\([^)]*\))?",line,re.I)
+                          if end_score and d==day:
+                              h,a=end_score[1].strip(),end_score[2].strip()
+                              if not any(re.search(r'\b(classement|coupe|finale|phase|hockey france|programme|journee|resultats)\b',norm(t)) for t in (h,a)):
+                                  method={'prl':'a.p.','tab':'t.a.b.','a.p.':'a.p.','t.a.b.':'t.a.b.'}.get((end_score[5] or '').lower(),'')
+                                  scores.append(('Coupe de France de hockey',h,int(end_score[3]),a,int(end_score[4]),source_url,method))
+                              continue
                           mid=re.fullmatch(r'([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ .’\'\-/]{1,49}?)\s+(\d{1,2})\s*[-–]\s*(\d{1,2})(?:prl|tab|\s+a\.p\.|\s+t\.a\.b\.)?\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ .’\'\-/]{1,49}?)(?:\s*\([^)]*\))?',line,re.I)
                           if mid and d==day:
-                              scores.append(('Coupe de France de hockey',mid[1],int(mid[2]),mid[4],int(mid[3]),source_url,'')); continue
+                              if keyteam(mid[4]) not in ('t a b','a p','tab','prl') and not re.search(r'\s+[-–—]\s+',mid[1]):
+                                  method='t.a.b.' if re.search(r'(?:tab|t\.a\.b\.)',line,re.I) else 'a.p.' if re.search(r'(?:prl|a\.p\.)',line,re.I) else ''
+                                  scores.append(('Coupe de France de hockey',mid[1],int(mid[2]),mid[4],int(mid[3]),source_url,method))
+                              continue
                           match=re.fullmatch(r'([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ /.’\'\-]{1,49}?)\s+[-–—]\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ /.’\'\-]{1,49}?)(?:\s+(\d{1,2})\s*[-–]\s*(\d{1,2})(?:\s+(?:a\.p\.|t\.a\.b\.))?\s*(?:\([^)]*\))?)?(?:\s+(?:à\s+)?(\d{1,2}\s*[hH:]\s*\d{2}))?',line)
                           if not match: continue
                           h,a=match[1].strip(),match[2].strip()
