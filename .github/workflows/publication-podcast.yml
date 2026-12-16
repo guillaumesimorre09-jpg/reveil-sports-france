@@ -78,7 +78,7 @@ jobs:
           run=json.loads((src/'run.json').read_text(encoding='utf-8'))
           created=datetime.fromisoformat(run['createdAt'].replace('Z','+00:00')).astimezone(paris)
           if os.environ.get('GITHUB_REPOSITORY')!='guillaumesimorre09-jpg/reveil-sports-france': raise ValueError('Mauvais dépôt')
-          if not (run['conclusion']=='success' and run['headBranch']=='main' and run['displayTitle'].startswith('France diffusion — ') and control.get('publication_autorisee') is True and control.get('version_programme')=='France V16' and str(control.get('run_id'))==(src/'run-id.txt').read_text().strip()): raise ValueError('Artefact privé, ancien ou non autorisé')
+          if not (run['conclusion']=='success' and run['headBranch']=='main' and run['displayTitle'].startswith('France diffusion — ') and control.get('publication_autorisee') is True and control.get('version_programme') in ('France V16','France V17') and str(control.get('run_id'))==(src/'run-id.txt').read_text().strip()): raise ValueError('Artefact privé, ancien ou non autorisé')
           if not (now.date()==stamp.date()==created.date() and walltime(6,30)<=created.time() and walltime(6,30)<=stamp.time() and walltime(6,30)<=now.time() and created<=stamp<=now): raise ValueError('Date ou heure officielle invalide : pas de publication')
           day=stamp.date()
           name = day.isoformat()
