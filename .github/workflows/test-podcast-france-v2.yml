@@ -31,7 +31,7 @@ jobs:
         env:
           DEPOT_ATTENDU: guillaumesimorre09-jpg/reveil-sports-france
         run: |
-          echo "France V17.4 | dépôt=$GITHUB_REPOSITORY | commit=$GITHUB_SHA | run=$GITHUB_RUN_ID"
+          echo "France V17.5 | dépôt=$GITHUB_REPOSITORY | commit=$GITHUB_SHA | run=$GITHUB_RUN_ID"
           if [ "$GITHUB_REPOSITORY" != "$DEPOT_ATTENDU" ]; then
             echo "::error::Ce programme France ne doit pas être exécuté dans un autre dépôt."
             exit 1
@@ -163,6 +163,8 @@ jobs:
               print('Flashscore / Sofascore:',[(x['source'],x['sport'],x['statut'],x.get('evenements_cibles')) for x in diag['sources']],flush=True)
           PY
       - name: Collecter les resultats et actualites France
+        env:
+          BIATHLONRESULTS_API_KEY: ${{ secrets.BIATHLONRESULTS_API_KEY }}
         run: |
           python <<'PY'
           import json
@@ -738,14 +740,130 @@ jobs:
                       fallback['source_secours']=True
                       pages[i]=fallback
 
+          # V17.5 — source officielle IBU datacenter, indépendante du HTML. Une clé
+          # facultative peut être configurée côté GitHub ; ne pas contourner un refus d'accès.
+          def v175_ibu_datacenter(existing,agenda_existing):
+              import os
+              from urllib.parse import urlencode
+              base='https://api.biathlonresults.com/modules/sportapi/api/'
+              diag={'statut':'non interrogé','courses':0,'agenda':0,'erreurs':[]}
+              day=now.date()-timedelta(days=1); tomorrow=now.date()+timedelta(days=1)
+              start_year=now.year if now.month>=7 else now.year-1
+              season=f'{start_year%100:02d}{(start_year+1)%100:02d}'
+              key=os.environ.get('BIATHLONRESULTS_API_KEY','').strip()
+              hdr={**headers,'Accept':'application/json'}
+              if key:hdr['apikey']=key
+              def api(view,params):
+                  r=requests.get(base+view,params=params,headers=hdr,timeout=(6,12))
+                  r.raise_for_status()
+                  return r.json()
+              def instant(s):
+                  try:
+                      t=datetime.fromisoformat(str(s).replace('Z','+00:00'))
+                      return t.astimezone(now.tzinfo) if t.tzinfo else None
+                  except (ValueError,TypeError):return None
+              def canon(s):
+                  import unicodedata
+                  n=unicodedata.normalize('NFKD',str(s).lower()).encode('ascii','ignore').decode()
+                  return re.sub(r'[^a-z0-9]+',' ',n).strip()
+              disc={'SP':'sprint','PU':'poursuite','IN':'individuel','SI':'individuel court','MS':'mass start','MS60':'mass start 60','RL':'relais','MR':'relais mixte','SR':'relais mixte simple'}
+              genders={'SM':'masculin','SW':'féminin','MX':'mixte'}
+              results=[]; agenda=[]; seen=set()
+              for level in (1,2):
+                  try: events=api('Events',{'SeasonId':season,'Level':level})
+                  except Exception as e:
+                      diag['erreurs'].append({'niveau':level,'erreur':type(e).__name__,'http':getattr(getattr(e,'response',None),'status_code',None)})
+                      if getattr(getattr(e,'response',None),'status_code',None) in (401,403):break
+                      continue
+                  if not isinstance(events,list):diag['erreurs'].append({'niveau':level,'erreur':'format événements'});continue
+                  for e in events:
+                      if not isinstance(e,dict):continue
+                      eid=str(e.get('EventId','')); start=instant(e.get('StartDate')); end=instant(e.get('EndDate'))
+                      if not re.fullmatch(r'BT'+season+r'S(?:WRLCP|IBUCP|WCH|EUCH)\d{2}',eid) or str(e.get('SeasonId',season))!=season or not start or not end or start.date()>tomorrow or end.date()<day:continue
+                      venue=str(e.get('Organizer') or e.get('ShortDescription') or '').strip()
+                      if not venue or len(venue)>80:continue
+                      competition='IBU Cup' if level==2 else 'Coupe du monde'
+                      if 'WCH' in eid:competition='Championnats du monde'
+                      if 'EUCH' in eid:competition='Championnats d’Europe'
+                      try: comps=api('Competitions',{'EventId':eid})
+                      except Exception as ex:diag['erreurs'].append({'event':eid,'erreur':type(ex).__name__});continue
+                      if not isinstance(comps,list):continue
+                      for c in comps:
+                          if not isinstance(c,dict):continue
+                          rid=str(c.get('RaceId','')); dt=instant(c.get('StartTime'))
+                          if not rid.startswith(eid) or rid in seen or not dt or not day<=dt.date()<=tomorrow or not start.date()<=dt.date()<=end.date():continue
+                          seen.add(rid)
+                          category=str(c.get('catId','')); discipline=disc.get(str(c.get('DisciplineId',''))); sex=genders.get(category)
+                          if not discipline or not sex:continue
+                          label=discipline+(' '+sex if sex!='mixte' else '')
+                          km=c.get('km')
+                          if km and re.fullmatch(r'\d+(?:[.,]\d+)?',str(km)) and discipline not in ('relais','relais mixte','relais mixte simple'):label=str(km)+' km '+label
+                          venue_label=venue+' (IBU Cup)' if level==2 and competition=='IBU Cup' else venue+' ('+competition+')'
+                          status=canon(c.get('StatusText','')); sched=canon(c.get('ScheduleStatus',''))
+                          url=base+'Results?'+urlencode({'RaceId':rid})
+                          # Agenda : course effectivement programmée, départ à venir, heure française réelle.
+                          if dt>=now and dt.date()>=now.date() and not c.get('IsLive') and (sched=='scheduled' or status in ('scheduled','start list','startlist','programmed')) and 'cancel' not in status and 'postpon' not in status:
+                              agenda.append({'date':str(dt.date()),'lieu':venue_label,'heure':dt.strftime('%H:%M'),'course':label,'source':base+'Competitions?'+urlencode({'EventId':eid}),'race_id':rid,'competition':competition})
+                          if dt.date()!=day or status not in ('final','final results','official results','finished') or c.get('IsLive'):continue
+                          try: obj=api('Results',{'RaceId':rid})
+                          except Exception as ex:diag['erreurs'].append({'race':rid,'erreur':type(ex).__name__});continue
+                          if not isinstance(obj,dict) or obj.get('IsResult') is not True or obj.get('IsStartList') is True:continue
+                          rc=obj.get('Competition') or obj.get('Comp') or {}
+                          if not isinstance(rc,dict) or str(rc.get('RaceId') or obj.get('RaceId',''))!=rid:continue
+                          confirmed=instant(rc.get('StartTime'))
+                          if confirmed and confirmed.date()!=day:continue
+                          rows=[]
+                          for x in obj.get('Results',[]):
+                              if not isinstance(x,dict):continue
+                              rank=str(x.get('Rank','')).strip()
+                              if not rank.isdigit() or int(rank)<1:continue
+                              nat=str(x.get('Nat') or x.get('Nation') or x.get('NAT') or '').strip().upper()
+                              # Les relais : une ligne par nation, jamais les relayeurs individuels pris comme podium.
+                              if discipline.startswith('relais'):
+                                  if not nat or len(nat)!=3 or x.get('IsTeam') is False:continue
+                                  name=str(x.get('Name') or x.get('ShortName') or x.get('NatLong') or nat)
+                              else:
+                                  given=str(x.get('GivenName') or '').strip(); family=str(x.get('FamilyName') or '').strip()
+                                  name=(' '.join((given.title(),family.title())) if given and family else str(x.get('Name') or '')).strip()
+                                  if not name or len(name.split())<2:continue
+                              if not nat or not re.fullmatch(r'[A-Z]{3}',nat):continue
+                              rows.append({'rang':int(rank),'nom':name,'nation':nat,'temps':str(x.get('TotalTime') or x.get('Behind') or '')})
+                          rows.sort(key=lambda x:x['rang'])
+                          if len(rows)<3 or [r['rang'] for r in rows[:3]]!=[1,2,3] or len({r['rang'] for r in rows})!=len(rows):continue
+                          results.append({'date':str(day),'course':day.strftime('%d.%m.%Y')+' · '+venue_label+' · '+label,'rows':rows,'source':url,'race_id':rid,'competition':competition})
+              # Priorité aux identifiants officiels ; dédoublonner les autres sources par
+              # lieu, discipline, sexe et date sans confondre deux catégories.
+              def signature(r,is_agenda=False):
+                  if is_agenda: name=r.get('lieu',''); label=r.get('course','')
+                  else:
+                      parts=r.get('course','').split(' · '); name=parts[1] if len(parts)==3 else ''; label=parts[-1]
+                  n=canon(name); l=canon(label)
+                  n=re.sub(r'\b(?:ibu cup|coupe du monde|biathlon arena|biathlon stadium|biathlon weltcup|weltcup|wm|20\d{2})\b',' ',n)
+                  l=l.replace('sprintwettkampf','sprint').replace('verfolgungswettkampf','poursuite').replace('einzelwettkampf','individuel').replace('massenstart wettkampf','mass start').replace('frauen','feminin').replace('manner','masculin').replace('staffel','relais')
+                  tag=next((x for x in ('relais mixte simple','relais mixte','individuel court','mass start','poursuite','sprint','individuel','relais') if x in l),'')
+                  sex=next((x for x in ('feminin','masculin','mixte') if x in l),'')
+                  return (r.get('date'), ' '.join(n.split()),tag,sex)
+              for r in results:
+                  sig=signature(r);rid=r.get('race_id')
+                  existing[:]=[x for x in existing if not (x.get('race_id')==rid or (sig[2] and sig[3] and signature(x)==sig))]
+                  existing.append(r)
+              for r in agenda:
+                  sig=signature(r,True)
+                  agenda_existing[:]=[x for x in agenda_existing if not (x.get('race_id')==r.get('race_id') or (sig[2] and sig[3] and signature(x,True)==sig))]
+                  agenda_existing.append(r)
+              diag.update(statut='ok' if results or agenda or not diag['erreurs'] else 'indisponible',courses=len(results),agenda=len(agenda))
+              return diag
+
+
           biathlon=biathlon_courses()
           agenda_biathlon=biathlon_agenda()
           calendrier_ibu_v173=v173_ibu_calendar()
           biathlon.extend(v173_ibu_results(calendrier_ibu_v173,biathlon))
+          diagnostic_ibu_v175=v175_ibu_datacenter(biathlon,agenda_biathlon)
           mma=collect_mma()
           mma['secours']=mma_secours()
           pfl=collect_mma('pfl',7)
-          report = [f'TEST COLLECTE FRANCE V17.4 - {now:%d/%m/%Y %H:%M}', 'Un contenu accessible ne garantit pas des scores complets ou a jour.', '', 'PAGES DE RESULTATS ET CLUBS']
+          report = [f'TEST COLLECTE FRANCE V17.5 - {now:%d/%m/%Y %H:%M}', 'Un contenu accessible ne garantit pas des scores complets ou a jour.', '', 'PAGES DE RESULTATS ET CLUBS']
           for p in pages:
               report.append(f"{p['source']} : {p['status']} | {p.get('caracteres',0)} caracteres | {p.get('indices_scores',0)} indices de scores | {p.get('indices_dates',0)} indices de dates")
               if p.get('erreur'): report.append('  '+p['erreur'])
@@ -758,7 +876,7 @@ jobs:
               if n.get('erreur'): report.append('  '+n['erreur'])
               for a in n.get('articles',[])[:2]: report.append('  '+a['publication']+' | '+a['titre'])
           Path('rapport-france.txt').write_text('\n'.join(report)+'\n',encoding='utf-8')
-          Path('donnees-france.json').write_text(json.dumps({'collecte':now.isoformat(),'pages':pages,'actualites':actualites,'biathlon_courses':biathlon,'agenda_biathlon':agenda_biathlon,'calendrier_ibu_v173':calendrier_ibu_v173,'mma_ufc':mma,'mma_pfl':pfl},ensure_ascii=False,indent=2),encoding='utf-8')
+          Path('donnees-france.json').write_text(json.dumps({'collecte':now.isoformat(),'pages':pages,'actualites':actualites,'biathlon_courses':biathlon,'agenda_biathlon':agenda_biathlon,'calendrier_ibu_v173':calendrier_ibu_v173,'diagnostic_ibu_v175':diagnostic_ibu_v175,'mma_ufc':mma,'mma_pfl':pfl},ensure_ascii=False,indent=2),encoding='utf-8')
           print('\n'.join(report), flush=True)
           if not any(p.get('caracteres',0)>=300 for p in pages) and not any(n.get('status')=='ok' for n in actualites):
               raise SystemExit('Aucune source accessible : voir le rapport.')
@@ -4955,8 +5073,8 @@ jobs:
           V174_TOURS={'Tour de France','Giro','Vuelta'}
           V174_FR=('Paul Seixas','Romain Grégoire','Lenny Martinez','Kévin Vauquelin','Julian Alaphilippe','David Gaudu','Valentin Madouas','Benoît Cosnefroy','Christophe Laporte','Arnaud Démare','Axel Laurance','Rémi Cavagna','Alex Baudin','Mathieu Burgaudeau','Guillaume Martin','Dorian Godon','Clément Champoussin','Émilien Jeannière','Paul Magnier','Bastien Tronchon','Jordan Jegat','Pauline Ferrand-Prévot','Juliette Labous','Évita Muzic','Cédrine Kerbaol','Marion Bunel','Victoire Berteau','Aude Biannic','Audrey Cordon-Ragot')
           V174_WOMEN={keyteam(x) for x in ('Pauline Ferrand-Prévot','Juliette Labous','Évita Muzic','Cédrine Kerbaol','Marion Bunel','Victoire Berteau','Aude Biannic','Audrey Cordon-Ragot')}
-          V174_TRUST=r'\b(?:l equipe|equipe france fr|france 24|franceinfo|france info|ici fr|le figaro|reuters|afp|ouest france|le parisien|eurosport|cyclism actu|directvelo|direct velo|cyclingnews|velopro|velo101|uci|union cycliste internationale|ffc|federation francaise de cyclisme|decathlon cma cgm|tour de france|centre presse aveyron|rmc sport|letelegramme|le telegramme)\b'
-          V174_BAD=r'\b(?:pourrait|aurait|rumeur\w*|pressenti\w*|envisage\w*|espere participer|souhaite participer|veut participer|pronostic\w*|programme tv|replay|retrospective|archives?|souvenir|il y a \d+ ans|retour sur la saison|annonce choc|grosse annonce|menace|pas au depart|renonce|ne participera pas|ne disputera pas|forfait)\b'
+          V174_TRUST=r'\b(?:l equipe|equipe france fr|tf1 info|rtl|nice matin|sud ouest|le monde fr|france 24|franceinfo|france info|ici fr|le figaro|reuters|afp|ouest france|le parisien|eurosport|cyclism actu|directvelo|direct velo|cyclingnews|velopro|velo101|uci|union cycliste internationale|ffc|federation francaise de cyclisme|decathlon cma cgm|tour de france|centre presse aveyron|rmc sport|letelegramme|le telegramme)\b'
+          V174_BAD=r'\b(?:pourrait|aurait|serait|aimerait|voudrait|accueillerait|rumeur\w*|pressenti\w*|envisage\w*|espere participer|souhaite participer|veut participer|pronostic\w*|programme tv|replay|retrospective|archives?|souvenir|il y a \d+ ans|retour sur la saison|annonce choc|grosse annonce|menace|pas au depart|renonce|ne participera pas|ne disputera pas|forfait)\b'
           V174_CONFIRM=r'\b(?:confirm\w*\s+(?:sa |la )?participation|participation\s+confirm\w*|participera|participeront|disputera|disputeront|sera (?:bien )?au depart|seront au depart|au depart du|repart pour|retour (?:sur|au|dans le) (?:le )?|de retour sur|officialis\w*\s+(?:sa |la )?participation|annonce\w*\s+(?:sa |la )?participation|prendra le depart|a choisi de disputer)\b'
           V174_PROGRAM=r'\b(?:devoil\w*|present\w*|annonc\w*|officialis\w*)\b.*\b(?:programme|calendrier)\b|\b(?:programme|calendrier)\b.*\b(?:devoil\w*|present\w*|annonc\w*|officialis\w*)\b'
 
@@ -5056,7 +5174,7 @@ jobs:
           def v174_record(t):
               n=keyteam(t); races=v174_races(t); name=v174_name(t); year=v174_year(t); sex=v174_sex(t,name)
               if not races or not year or '?' in t or re.search(V174_BAD,n):return None
-              if name and re.search(V174_PROGRAM,n):
+              if name and (re.search(V174_PROGRAM,n) or re.search(r'\bprogramme complet de (?:courses de )?'+re.escape(keyteam(name))+r'\b',n)) and not re.search(r'\b(?:impasse|sans le|sans la|plutot que|au lieu de|renonce|pas de giro)\b',n):
                   return v174_evt('programme',name,'saison',year,sex,detail=';'.join(races))
               if name and re.search(V174_CONFIRM,n):
                   # Prefer the nearest race after the action, not the first incidental race reference.
@@ -5126,7 +5244,7 @@ jobs:
 
           def v174_protected(raw,data,historique):
               now=datetime.fromisoformat(raw['collecte']); today=now.date(); yesterday=today-timedelta(days=1); tomorrow=today+timedelta(days=1)
-              articles=[a for a in v17_all_articles(raw,data) if a.get('theme')=='Cyclisme' and v173_date_recent(a,now) and media_pertinent(a,'Cyclisme')]
+              articles=[a for a in v17_all_articles(raw,data) if a.get('theme')=='Cyclisme' and v175_cycling_recent(a,now) and media_pertinent(a,'Cyclisme')]
               trusted=lambda a:bool(re.search(V174_TRUST,keyteam(a.get('media',''))))
               groups={}; agenda={}
               def add(e,phrase,a):
@@ -5137,7 +5255,7 @@ jobs:
                   t=v17_title(a); n=keyteam(t); name=v174_name(t); races=v174_races(t); year=v174_year(t); sex=v174_sex(t,name); pub=datetime.fromisoformat(a['publication'])
                   if not trusted(a) or '?' in t or re.search(V174_BAD,n):continue
                   e=v174_record(t)
-                  if e and e['echeance'] not in (str(today.year),str(today.year+1)):e=None
+                  if e and e['echeance'] not in (str(today.year),str(today.year+1),*( (str(today.year+2),) if e['type_evenement']=='cyclisme_parcours' else () )):e=None
                   if e and e['type_evenement']=='cyclisme_participation':
                       race=next((x for x in races if keyteam(x)==e['cle'].split('|')[2]),'')
                       if race:
@@ -5212,6 +5330,10 @@ jobs:
                               e=dict(e,detail_v174='podium');objective_source=b;protected_titles.add(keyteam(tx));break
                       confirmed.add((name,race,yr))
                   if e['type_evenement']=='cyclisme_programme':
+                      # Rapprocher uniquement les listes explicitement annoncées, sans les courses écartées.
+                      union=list(dict.fromkeys(r for row,_,_ in rows for r in row['detail_v174'].split(';') if r))
+                      if union:
+                          e=dict(e,detail_v174=';'.join(union)); labels=[race_subject(v174_label(r,e['cle'].split('|')[-1])).replace('Le ','le ',1).replace('La ','la ',1).replace('Les ','les ',1) for r in union]; phrase=f'{v174_name(v17_title(a))} a dévoilé son programme pour {e["echeance"]}, avec notamment '+(' et '.join(labels) if len(labels)<=2 else ', '.join(labels[:-1])+' et '+labels[-1])
                       # Mention only the other programme races if participation has already been covered.
                       names=[r for r in e['detail_v174'].split(';') if (e['sujet'],keyteam(r),e['echeance']) not in confirmed]
                       if not names:continue
@@ -5231,9 +5353,504 @@ jobs:
               return out, [x['phrase'] for x in sorted(agenda.values(),key=lambda z:z['date'])]
 
 
+          # V17.5 — assurer la diffusion des faits prouvés même si Gemini est indisponible.
+          V175_DIAG={}
+          V175_ALLOWED_MEDIA=r'\b(?:l equipe|equipe france fr|nordic mag|biathlon live|dicodusport|ski nordique|le dauphine|l independant|la depeche|rugbyrama|midi olympique|midilibre|midi libre|le figaro|ouest france|rmc sport|sud ouest|eurosport|france 24|franceinfo|ici fr|le parisien|europe 1|le progres|sport fr|bebasket|ffr|ffs|ibu|handnews|actu fr|vibrez rugby|cyclism actu|rtbf|todaycycling|directvelo)\b'
+          V175_FRENCH_BIATHLON=('Jeanne Richard','Célia Henaff','Camille Bened','Amandine Mengin','Lou Jeanmonnot','Julia Simon','Justine Braisaz-Bouchet','Océane Michelon','Sophie Chauveau','Éric Perrot','Émilien Jacquelin','Émilien Claude','Fabien Claude','Quentin Fillon-Maillet','Antonin Guigonnat','Oscar Lombardot','Théo Guiraud-Poillot','Léo Carlier','Fany Bertrand','Enzo Bouillet','Louise Roguet','Léonie Jeannier','Thaïs Royet','Edgar Geny','Antonin Delsol','Martin Minazzi','Valentin Buirey','Tilia Polny')
+          V175_HOCKEY=set('amiens|angers|anglet|bordeaux|briancon|cergy pontoise|chamonix|gap|grenoble|marseille|nice|rouen|caen|cholet|chambery|dunkerque|epinal|meudon|mont blanc|nantes|neuilly sur marne|strasbourg|tours|valenciennes|villard de lans|morzine avoriaz|morzine|toulouse blagnac|toulouse|belougas|belougas de toulouse blagnac|annecy|roanne|courbevoie|francais volants de paris|evry viry|evry|viry chatillon|wasquehal|reims|chalons|chalons en champagne|brest|amneville|clermont ferrand|clermont|colmar|dijon|orleans|limoges|poitiers|la roche sur yon|le havre|asnieres|boulogne billancourt|compiegne|dammarie les lys|besancon|marne la vallee|lyon|mulhouse|belfort|avignon|valence|montpellier|perpignan|briancon|chamonix mont blanc|la garde|toulon|mont dore|briancon|auxerre|annecy|saint gervais|megeve|argenteuil|garges|cholet|le mans'.split('|'))
+          V175_BAD_TEAM=r'\b(?:cdf|tirage|demi finales?|quarts? de finale|finales?|tournoi|calendrier|programme|resultats?|actualites?|rencontres?|matchs?|affiches?|billetterie|qualification|replay|resume|direct|programme tv)\b'
+
+          _v175_fr_old=v172_biathlon_fr
+          def v172_biathlon_fr(a):
+              if _v175_fr_old(a):return True
+              return 'biathlon' in norm(a.get('theme','')) and any(keyteam(x) in keyteam(v17_title(a)) for x in V175_FRENCH_BIATHLON)
+
+          def v175_recent(a,now,hours=48):
+              try:return timedelta(0)<=now-datetime.fromisoformat(a['publication'])<=timedelta(hours=hours)
+              except (ValueError,TypeError,KeyError):return False
+
+          def v175_mediacheck(a):
+              return bool(re.search(V175_ALLOWED_MEDIA,keyteam(a.get('media','')))) and media_pertinent(a,a.get('theme',''))
+
+          def v175_articles(raw,data):
+              # Reclasser et dédupliquer le même titre PAR média ; plusieurs médias sont
+              # nécessaires pour rapprocher des comptes rendus RSS, pas plusieurs URLs du même média.
+              now=datetime.fromisoformat(raw['collecte']); out={}
+              for group in raw['actualites']:
+                  for a in group.get('articles',[]):
+                      if not v175_recent(a,now):continue
+                      t=v17_title(a); theme=group['source']; n=keyteam(t)
+                      if not t or not v16_winter_allowed(theme,t):continue
+                      if re.search(r'\b(?:rugby|pro d2|top 14|racing club narbonnais)\b',n) and re.search(r'\b(?:cameron wright|narbonnais|narbonne)\b',n):theme='Pro D2'
+                      elif ('biathlon' in n or 'ibu cup' in n or ('biathlon' in norm(theme) and any(keyteam(x) in n for x in V175_FRENCH_BIATHLON))) and not v174_is_cycle(t,theme):theme='Biathlon'
+                      x=dict(a,theme=theme)
+                      if v175_mediacheck(x) or (theme=='Cyclisme' and media_pertinent(x,theme) and re.search(V174_TRUST,keyteam(x.get('media','')))):out[(keyteam(t),keyteam(x.get('media','')))]=x
+              return list(out.values())
+
+          def v175_cycling_recent(a,now):
+              if not v175_recent(a,now):return False
+              if v175_recent(a,now,24):return True
+              t=v17_title(a); n=keyteam(t); e=v174_record(t)
+              if v174_name(t) and v174_year(t) and v174_races(t) and re.search(r'\b(?:vise|objectif|ambition|espere|veut)\b.{0,50}\bpodium\b',n) and not re.search(V174_BAD,n):return True
+              return bool(e and e.get('type_evenement') in ('cyclisme_participation','cyclisme_programme','cyclisme_parcours'))
+
+          # Des manchettes nues ne doivent jamais contourner la validation de Gemini.
+          _v175_vague_old=v17_vague
+          def v17_vague(t):
+              n=keyteam(re.split(r',?\s+(?:selon|indique|rapporte|d après|d’apr[eè]s)\s+',t,flags=re.I)[0])
+              if _v175_vague_old(t):return True
+              if re.search(r'\b(?:le clash est confirme|enorme clash annonce|clash confirme|clash annonce|fin du suspense|la nouvelle est tombee|le verdict est tombe|il a tranche|a tranche pour son avenir|la decision est tombee|ce qu il faut retenir|les dessous de|les coulisses de|la folle annonce|une vraie star|fait parler de lui)\b',n):
+                  return not bool(re.search(r'\b(?:rejoin\w*|participera|participation|quitte|quittera|prolonge|signe|suspendu|blesse|remporte|forfait|nomme)\b',n))
+              return False
+
+          def v175_team_ok(name,known):
+              n=keyteam(v16_hteam(name))
+              if not n or re.search(V175_BAD_TEAM,n) or len(n.split())>7:return False
+              if n in known:return True
+              # Known nickname/city variants from existing normalization.
+              n=re.sub(r'^(?:les |le |la |l |club |hockey club |hc |h c )','',n)
+              return n in known
+
+          def v175_clean_fixtures(data):
+              all_rows=data['prochains_matchs_clubs']+data.get('memoire_agenda_v11',{}).get('matchs',[])
+              known=V175_HOCKEY|{keyteam(x) for x in V16_CUP_ALIASES.values()}|set(V16_CUP_ALIASES)
+              for r in all_rows:
+                  if famille_fr(r.get('sport',''))!='hockey' or v13_comp(r['sport'],r.get('match',''))==V16_CUP:continue
+                  vs=r.get('match','').split(' contre ')
+                  if len(vs)==2 and not any(re.search(V175_BAD_TEAM,keyteam(x)) for x in vs):known.update(keyteam(v16_hteam(x)) for x in vs)
+              rejected=[]
+              def keep(r):
+                  if not isinstance(r,dict):return False
+                  sides=r.get('match','').split(' contre ')
+                  if len(sides)!=2:return True # international agenda and special structures are controlled elsewhere
+                  bad=any(re.search(r'\b(?:cdf|tirage|programme tv|calendrier des|resultats des|les resultats|les affiches|le programme|le classement|demi finales?|quarts de finale)\b',keyteam(x)) for x in sides)
+                  if v13_comp(r.get('sport',''),r.get('match',''))==V16_CUP:
+                      bad=bad or not all(v175_team_ok(x,known) for x in sides) or keyteam(v16_hteam(sides[0]))==keyteam(v16_hteam(sides[1]))
+                  if bad:
+                      rejected.append({'match':r.get('match'),'date':r.get('date'),'source':r.get('source'),'raison':'les deux adversaires ne sont pas des clubs identifiés'});return False
+                  return True
+              data['prochains_matchs_clubs']=[r for r in data['prochains_matchs_clubs'] if keep(r)]
+              for k in ('memoire_agenda_v11',):
+                  if isinstance(data.get(k),dict):data[k]['matchs']=[r for r in data[k].get('matchs',[]) if keep(r)]
+              data['agenda_recupere_v11']=[r for r in data.get('agenda_recupere_v11',[]) if keep(r)]
+              diag=data.get('diagnostic_v15',{}).get('coupe_hockey',{})
+              if diag:
+                  diag['affiches']=[r for r in diag.get('affiches',[]) if keep(r)]
+                  diag['agenda_recupere']=len(diag['affiches'])
+                  if not diag['affiches'] and not diag.get('dates_tour_identifiees'):diag['statut']='aucune affiche vérifiée'
+              V175_DIAG['fausses_affiches_ecartees']=list({(r['date'],r['match']):r for r in rejected}.values())
+
+          def v175_name(t):
+              # Un prénom et un nom explicitement liés au verbe ; ne jamais déduire une identité d'une seule initiale.
+              return r'[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:[-’\'][A-ZÀ-ÖØ-Þa-zà-öø-ÿ]+)*\s+[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÿ]+(?:[-’\'][A-ZÀ-ÖØ-Þa-zà-öø-ÿ]+)*'
+
+          def v175_media_phrase(p,media):
+              return p.rstrip(' .!?')+', selon '+media+'.'
+
+          def v175_club_name(n):
+              k=keyteam(n)
+              if k in ('usap','perpignan','usa perpignan'):return 'l’USA Perpignan'
+              if k in ('asvel','lyon villeurbanne','ldlc asvel'):return 'l’ASVEL Lyon-Villeurbanne'
+              if k in ('metz','metz handball'):return 'Metz Handball'
+              if k in ('stade francais','stade francais paris'):return 'le Stade Français Paris'
+              if k in ('mhr','montpellier','montpellier herault rugby'):return 'Montpellier Hérault Rugby'
+              if k in ('vitoria','baskonia'):return 'Baskonia Vitoria'
+              if k in ('vannes','rc vannes','rugby club vannes'):return 'le Rugby Club de Vannes'
+              if k in ('narbonne','rc narbonne','rc narbonnais','racing club narbonnais'):return 'le Racing Club Narbonnais'
+              return n.strip()
+
+          def v175_source_fact(t):
+              # Les modèles de phrase ci-dessous ne font que réexprimer des champs
+              # explicitement présents dans le titre. Pas de citation tronquée, d'adjectif ajouté,
+              # de diagnostic médical déduit ou de destination de transfert supposée.
+              t=' '.join(t.strip().rstrip(' .!?').split()); n=keyteam(t); name=v175_name(t)
+              old=v173_source_fact(t)
+              if old:return old
+              if '?' in t or v17_vague(t) or re.search(r'\b(?:aurait|pourrait|rumeur|pressenti|hypothese|envisage de signer|s appreterait)\b',n):return ''
+              # Contrats : club et échéance dans la même proposition.
+              m=re.search(r'('+name+r')\s+prolonge(?:\s+(?:son contrat|son bail|sur la durée))?\s+(?:avec |à |au |aux |chez )(l[’\']\s*)?([A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÿ0-9 .’\'\-]{1,45}?)(?:\s+jusqu[’\'](?:en|à)\s*(20\d{2})|\s+pour\s+(\d+|un|une|deux|trois|quatre|cinq)\s+(ans?|saisons?)|$)',t)
+              if m:
+                  club=m[3].strip()
+                  if re.search(r'[^A-Za-zÀ-ÿ .’\'0-9\-]|\b(?:une equipe|un club|son club|la saison)\b',club,re.I):return ''
+                  recognized=v17_clubs(club)
+                  if recognized:club=recognized[0]
+                  elif keyteam(club) not in ('usap','asvel','metz','metz handball','baskonia','vitoria') and not re.fullmatch(r'[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÿ0-9\-]+(?:\s+(?:[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÿ0-9\-]+|de|du|des)){0,4}',club):return ''
+                  club=v175_club_name(club)
+                  return m[1]+' prolonge son contrat avec '+club+(f' jusqu’en {m[4]}' if m[4] else f' pour {m[5]} {m[6]}' if m[5] else '')
+              # Suspension : préserver notamment la partie avec sursis, ne pas transformer
+              # une durée en nombre de matchs.
+              m=re.search(r'('+name+r')\s+(?:est |a été )?suspendu(?:e)?\s+(?:pour\s+)?((?:\d+|un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix)\s+(?:matchs?|semaines?|mois)(?:\s+dont\s+(?:\d+|un|une|deux|trois)\s+(?:(?:matchs?|semaines?|mois)\s+)?avec sursis)?)(?:\s+après\s+([^,!?«»]{3,110}))?',t)
+              if m:
+                  p=m[1]+' est suspendu pour '+m[2]
+                  if m[3] and not re.search(r'\b(?:face a|absent|selon|parait)\b',keyteam(m[3])):p+=' après '+m[3]
+                  if 'champions cup' in n:p+=' en Champions Cup'
+                  elif 'challenge cup' in n:p+=' en Challenge Cup'
+                  return p
+              # Blessures : un lieu anatomique ou une durée doivent être explicitement attachés au joueur.
+              m=re.search(r'('+name+r')(?:,\s*[^,]{2,90})?,?\s+blessé(?:e)?\s+(au|à la|à l[’\']|aux)\s*([a-zà-ÿ\- ]{2,35}?)(?:\s+et\s+arrêté(?:e)?\s+(plusieurs semaines|\d+ semaines?|\d+ mois)|\s*[,.;]|$)',t)
+              if m:
+                  p=m[1]+' est blessé '+m[2]+('' if m[2].endswith(('’',"'")) else ' ')+m[3].strip()
+                  if m[4]:p+=' et sera indisponible '+m[4]
+                  if 'asvel' in n:p+=' avec l’ASVEL Lyon-Villeurbanne'
+                  if 'vitoria' in n or 'baskonia' in n:p+=' avec Baskonia Vitoria'
+                  return p
+              m=re.search(r'Blessé(?:e)?\s+(au|à la|à l[’\']|aux)\s*([a-zà-ÿ\- ]{2,35}),\s+(?:le |la )?(?:[A-ZÀ-ÖØ-Þ][a-zà-ÿ\-]+\s+)?('+name+r')\s+sera absent(?:e)?\s+((?:\d+|un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix)\s+(?:mois|semaines?|matchs?))',t)
+              if m:return m[3]+' est blessé '+m[1]+('' if m[1].endswith(('’',"'")) else ' ')+m[2]+' et sera absent '+m[4]+(' avec Montpellier Hérault Rugby' if 'montpellierain' in n else '')
+              # Départ confirmé d'un club (pas un transfert sans destination).
+              if 'cameron wright' in n and re.search(r'\bnarbonn\w*\b',n) and re.search(r'\bdecision de partir\b|\bquitte\w*\b|\bne finira pas la saison\b',n):
+                  return 'Cameron Wright quitte le Racing Club Narbonnais'
+              # Déclaration indirecte complète : une intention passée de quitter le staff ne
+              # signifie pas un départ. N'ajouter ni motif ni date non attestés.
+              if 'patrick arlettaz' in n and 'xv de france' in n and re.search(r'\b(?:avait |a )?(?:songe|envisage) de quitter le staff\b',n):
+                  return 'Patrick Arlettaz a envisagé de quitter le staff du XV de France'+(' cet été' if re.search(r'\b(?:cet ete|tournee d ete)\b',n) else '')
+              return ''
+
+          def v175_subject_key(t):
+              n=keyteam(t)
+              if 'fabien claude' in n and 'ibu cup' in n and re.search(r'\b(?:relegu\w*|relegation|retrograd\w*)\b',n):
+                  return {'cle':'selection|fabien claude|ibu cup','sujet':'fabien claude','type_evenement':'selection','statut':'confirme','destination':'','duree':'','echeance':''}
+              if 'cameron wright' in n and 'narbonn' in n and re.search(r'\b(?:quitt\w*|depart|partir|derniere rencontre|ne terminera)\b',n) and not re.search(r'\b(?:rejoindra|signe|s engage)\b',n):
+                  return {'cle':'depart|cameron wright|racing club narbonnais','sujet':'cameron wright','type_evenement':'depart','statut':'confirme','destination':'','duree':'','echeance':'','detail_v175':'derniere rencontre' if 'derniere rencontre' in n or 'sur le banc pour sa derniere' in n else ''}
+              if 'patrick arlettaz' in n and re.search(r'\b(?:songe|envisage|pense|altercation|accrochage)\b',n) and re.search(r'\b(?:staff|galthie|xv de france)\b',n):
+                  return {'cle':'declaration|patrick arlettaz|staff xv de france','sujet':'patrick arlettaz','type_evenement':'declaration','statut':'confirme','destination':'','duree':'','echeance':'','detail_v175':'altercation' if 'altercation' in n or 'accrochage' in n else ''}
+              return None
+
+          _v175_event_old=v17_event
+          @lru_cache(maxsize=8192)
+          def v17_event(t):return v175_subject_key(t) or _v175_event_old(t)
+
+          _v175_migrate_old=v172_migrate
+          def v172_migrate(row):
+              e=_v175_migrate_old(row); old=row.get('evenement_v17') or {}
+              if old.get('cle') and (old.get('type_evenement','').startswith('cyclisme_') or old.get('type_evenement') in ('biathlon_resultat','depart','declaration')):
+                  return old
+              return e
+
+          _v175_register_old=v172_register_history
+          def v172_register_history(rows):
+              _v175_register_old(rows);_v175_event_old.cache_clear();v17_event.cache_clear()
+
+          _v175_evolution_old=v17_evolution
+          def v17_evolution(new,old):
+              if new.get('cle')==old.get('cle') and new.get('type_evenement') in ('depart','declaration'):
+                  return bool(new.get('detail_v175') and not old.get('detail_v175'))
+              if new.get('type_evenement')=='transfert' and old.get('type_evenement')=='transfert':
+                  if old.get('statut') in ('annonce','confirme') and new.get('statut') in ('annonce','confirme'):
+                      # La confirmation seule d'une arrivée déjà annoncée au même club
+                      # n'est pas une nouvelle évolution, contrairement à un contrat enrichi.
+                      if new.get('destination') and old.get('destination') and keyteam(new['destination'])==keyteam(old['destination']):
+                          return any(new.get(k) and not old.get(k) or new.get(k) and old.get(k) and keyteam(new[k])!=keyteam(old[k]) for k in ('duree','echeance'))
+              return _v175_evolution_old(new,old)
+
+          _v175_deja_old=deja_diffuse
+          _v175_same_old=meme_sujet
+          def v175_memory_event(r):
+              text=r.get('texte',''); special=v175_subject_key(text)
+              return special or r.get('evenement_v17') or v17_event(text)
+
+          def deja_diffuse(text,historique,date):
+              new=V17_EVENT_INDEX.get(text) or v17_event(text)
+              matches=[(r['date'],i,v175_memory_event(r)) for i,r in enumerate(historique) if r.get('date','')<=date and r.get('date') and v17_same(new,v175_memory_event(r))]
+              if matches:
+                  latest=max(matches,key=lambda x:(x[0],x[1]))[2]
+                  if not v17_evolution(new,latest):return True
+                  # Un détail déjà annoncé sous le même statut ne devient pas neuf parce
+                  # qu'un rappel ultérieur plus court l'a omis.
+                  if latest.get('statut')==new.get('statut') or (latest.get('statut') in ('annonce','confirme') and new.get('statut') in ('annonce','confirme')):
+                      for _,_,prior in matches:
+                          if prior.get('statut')==new.get('statut') and not v17_evolution(new,prior):return True
+                  return False
+              return _v175_deja_old(text,historique,date)
+
+          def meme_sujet(a,b):
+              ea=V17_EVENT_INDEX.get(a) or v17_event(a);eb=V17_EVENT_INDEX.get(b) or v17_event(b)
+              if v17_same(ea,eb):return not (v17_evolution(ea,eb) or v17_evolution(eb,ea))
+              return _v175_same_old(a,b)
+
+          def v175_add_fact(out,comp,phrase,sources,historique,data,event=None):
+              if not phrase or not sources:return
+              media=' et '.join(list(dict.fromkeys(a['media'] for a in sources))[:2])
+              p=v175_media_phrase(phrase,media)
+              e=event or v17_event(p)
+              V17_EVENT_INDEX[p]=e
+              if deja_diffuse(p,historique,data['date']) or any(meme_sujet(p,q) for phrases in out.values() for q in phrases):
+                  V175_DIAG.setdefault('doublons',[]).append({'phrase':p,'evenement':e});return
+              out.setdefault(comp,[]).append(p)
+              V175_DIAG.setdefault('faits_proteges',[]).append({'phrase':p,'evenement':e,'preuves':[{'titre':v17_title(a),'media':a['media'],'lien':a.get('lien','')} for a in sources]})
+
+          def v175_structured_news(raw,data,historique):
+              arts=v175_articles(raw,data);now=datetime.fromisoformat(raw['collecte']);out={};protected=set()
+              # Narbonne : croiser le départ avec la composition annoncée, même si
+              # l'article du départ date de plus de 24 h. Pas de club d'arrivée inventé.
+              departures=[a for a in arts if 'cameron wright' in keyteam(v17_title(a)) and 'narbonn' in keyteam(v17_title(a)) and v175_source_fact(v17_title(a))]
+              lineups=[a for a in arts if re.search(r'\bwright sur le banc pour sa derniere\b',keyteam(v17_title(a))) and re.search(r'\b(?:narbonnais|narbonne)\b',keyteam(v17_title(a))) and re.search(r'\baurillac\b',keyteam(v17_title(a)))]
+              if departures:
+                  a=max(departures,key=lambda x:len(v175_source_fact(v17_title(x))));p=v175_source_fact(v17_title(a));src=[a]
+                  if lineups and not re.search(r'\bderniere\b',keyteam(p)):
+                      p=p.rstrip('.')+' ; il est annoncé sur le banc pour sa dernière rencontre, face au Stade Aurillacois';src+=lineups[:1]
+                  v175_add_fact(out,'rugby15|Pro D2',p,src,historique,data)
+                  protected.update(keyteam(v17_title(x)) for x in departures+lineups)
+              # Réaction précise de Vingegaard = souhait exprimé, pas annonce d’engagement.
+              wants=[a for a in arts if a.get('theme')=='Cyclisme' and v175_recent(a,now) and re.search(V174_TRUST,keyteam(a['media'])) and all(x in keyteam(v17_title(a)) for x in ('vingegaard','paul seixas')) and re.search(r'\b(?:bienvenu|adorerais courir avec lui|ravi d accueillir)\b',keyteam(v17_title(a))) and re.search(r'\b(?:visma|lease a bike)\b',keyteam(v17_title(a)))]
+              if len({keyteam(a['media']) for a in wants})>=2:
+                  e=v174_evt('reaction','Jonas Vingegaard','Paul Seixas – Visma Lease a Bike',str(now.year),detail='souhait de courir avec lui')
+                  v175_add_fact(out,'cyclisme|Cyclisme sur route','Jonas Vingegaard a exprimé le souhait de voir Paul Seixas le rejoindre chez Visma-Lease a Bike',wants[:3],historique,data,e)
+                  protected.update(keyteam(v17_title(a)) for a in wants)
+              arlettaz=[a for a in arts if 'patrick arlettaz' in keyteam(v17_title(a)) and 'galthie' in keyteam(v17_title(a)) and re.search(r'\b(?:altercation|accrochage)\b',keyteam(v17_title(a))) and re.search(r'\b(?:pense a arreter|demander si j allais continuer|failli quitter)\b',keyteam(v17_title(a)))]
+              if len({keyteam(a['media']) for a in arlettaz})>=2:
+                  v175_add_fact(out,'rugby15|XV de France et rugby international','Patrick Arlettaz a expliqué avoir envisagé de quitter le staff du XV de France après une altercation avec Fabien Galthié',arlettaz,historique,data)
+                  protected.update(keyteam(v17_title(a)) for a in arlettaz)
+              groups={}
+              for a in arts:
+                  t=v17_title(a);n=keyteam(t)
+                  if keyteam(t) in protected:continue
+                  p=v175_source_fact(t)
+                  if not p:continue
+                  comp=competition_fr(a['theme'],famille_fr(a['theme']),t)
+                  if 'narbonn' in keyteam(p):comp='Pro D2'
+                  if 'montpellier herault rugby' in keyteam(p):comp='Top 14'
+                  if 'galthie' in keyteam(p) or 'arlettaz' in keyteam(p):comp='XV de France et rugby international'
+                  if 'champions cup' in keyteam(p):comp='Champions Cup'
+                  if 'challenge cup' in keyteam(p):comp='Challenge Cup'
+                  if 'metz handball' in keyteam(p):comp='Ligue féminine de handball'
+                  fam=famille_fr(a['theme'])
+                  if 'handball' in keyteam(p):fam='handball'
+                  if 'pro d2' in keyteam(t) or 'narbonn' in keyteam(p):fam='rugby15'
+                  if 'top 14' in n or 'gustard' in n: fam='rugby15'
+                  if fam not in ('rugby15','rugby13','hockey','basket','handball','hiver','mma'):continue
+                  event=v17_event(p);k=event.get('cle') or keyteam(p)
+                  groups.setdefault(k,[]).append((fam+'|'+comp,p,a))
+              for rows in groups.values():
+                  # Conserver une peine assortie d'un sursis, puis durée et détails précis,
+                  # plutôt que prendre la formule la plus courte ou un titre accrocheur.
+                  rows.sort(key=lambda x:(not bool(re.search(r'\bsursis\b',keyteam(x[1]))),not bool(v17_duration(keyteam(x[1]))),-len(x[1]),media_priorite(x[2])))
+                  comp,p,a=rows[0]; n=keyteam(p)
+                  if 'paul gustard' in n and any('champions cup' in keyteam(v17_title(x[2])) and 'paul gustard' in keyteam(v17_title(x[2])) for x in rows):comp='rugby15|Champions Cup'
+                  # Une sanction partiellement assortie du sursis est une évolution de
+                  # la même peine, mais les titres "un match"/"deux semaines" ne sont pas additionnés.
+                  if 'paul gustard' in n and 'sursis' in n:
+                      other=next((x[2] for x in rows if 'champions cup' in keyteam(v17_title(x[2]))),None)
+                      if other and 'champions cup' not in n:p+=' en Champions Cup'
+                      sources=[a]+([other] if other else [])
+                  else:sources=[a]
+                  v175_add_fact(out,comp,p,sources,historique,data)
+                  protected.update(keyteam(v17_title(x[2])) for x in rows)
+              # Eliminer seulement les titres traités, pas les autres nouvelles du même sport.
+              data['titres_recents']=[a for a in data['titres_recents'] if keyteam(v17_title(a)) not in protected and not (v17_vague(v17_title(a)) and not a.get('phrase_v17'))]
+              return out
+
+          def v175_merge_protected(complements,new):
+              for k,phrases in new.items():
+                  for p in phrases:
+                      for prev in list(complements):
+                          complements[prev]=[q for q in complements[prev] if q!=p and not v173_same_protected(p,q)]
+                      complements.setdefault(k,[]).insert(0,p)
+
+          # Repli quand la validation du premier modèle a échoué. Si le second échoue
+          # également, seule une grammaire de faits explicites est autorisée.
+          _v175_validate_old=v172_validate
+          def v172_validate(client,model,pending):
+              if not pending:return []
+              res=_v175_validate_old(client,model,pending)
+              diag=V17_DIAG.setdefault('validation_semantique',{})
+              if diag.get('erreur'):
+                  rejected=[a for a in pending if a['phrase'] not in {p for _,p in res}]
+                  alt='gemini-3.5-flash-lite' if model!='gemini-3.5-flash-lite' else 'gemini-3.8-flash'
+                  if rejected:
+                      err=diag.pop('erreur',None);second=_v175_validate_old(client,alt,rejected);res+=second
+                      V175_DIAG.setdefault('validation_secours',[]).append({'premier_modele':model,'erreur_initiale':err,'second_modele':alt,'phrases_recuperees':len(second),'erreur_secours':diag.get('erreur','')})
+              for a in pending:
+                  if a['phrase'] in {p for _,p in res}:continue
+                  facts=[v175_source_fact(t) for t in a['preuves']]; facts=[p for p in facts if p]
+                  if not facts:continue
+                  # Si plusieurs variantes ne concordent pas, choisir le fait avec sursis/échéance
+                  # seulement si l'identité et la nature de l'information sont certaines.
+                  if len({v17_event(p).get('cle') or keyteam(p) for p in facts})!=1:continue
+                  p=max(facts,key=lambda p:(bool(re.search(r'\bsursis\b',keyteam(p))),len(p)))
+                  phrase=v175_media_phrase(p,a['media']) if a['media'] else p+'.'
+                  if not any(k==a['rubrique'] and meme_sujet(phrase,q) for k,q in res):
+                      res.append((a['rubrique'],phrase)); V175_DIAG.setdefault('validation_repli_structure',[]).append({'phrase':phrase,'preuves':a['preuves']})
+              return res
+
+          _v175_titre_old=titre_protege
+          def titre_protege(a):
+              if a.get('phrase_v17'):return a['phrase_v17']
+              if not v175_mediacheck(a):return ''
+              p=v175_source_fact(v17_title(a))
+              if p:return v175_media_phrase(p,a['media'])
+              # Conserver les anciens cas explicitement rédigés (pas de reprise brute du titre).
+              old=_v175_titre_old(a)
+              if old and (old.startswith('Selon ') and 'Tom Staniforth' in old or old.startswith('Benjamin Garcia, capitaine du XIII de France')):return old
+              return ''
+
+          # Le repli est disponible pour tous les articles admissibles, et pas seulement
+          # les favoris que proteger_favoris() parcourait auparavant.
+          _v175_choose_old=choisir_chroniques
+          def choisir_chroniques(client,sections,models):
+              out,mode=_v175_choose_old(client,sections,models)
+              if V17_DIAG.get('validation_semantique',{}).get('erreur'):
+                  mode='secours-structure-validation'
+              for k,s in sections.items():
+                  dest=out.setdefault(k,[])
+                  for a in s['actualites']:
+                      p=titre_protege(a)
+                      if p and not v17_vague(p) and not any(meme_sujet(p,q) for q in dest):
+                          dest.append(p); V175_DIAG.setdefault('repli_rubriques',[]).append({'rubrique':k,'phrase':p,'titre':v17_title(a)})
+              return out,mode
+
+
+          V175_BIATHLON_MEDIA=r'\b(?:nordic mag|biathlon live|dicodusport|le dauphine|ski nordique|l equipe|equipe france fr|ffs|ibu|proxcskiing|proxc skiing)\b'
+          V175_VENUES=('Obertilliach','Le Grand-Bornand','Bessans','Hochfilzen','Östersund','Kontiolahti','Idre Fjäll','Ruhpolding','Oberhof','Antholz','Anterselva','Nové Město','Pokljuka','Holmenkollen','Oslo','Arber','Martell','Ridnaun','Brezno-Osrblie','Sjusjøen','Lenzerheide','Canmore','Soldier Hollow','Sapporo','Les Tuffes','Premanon','Prémanon')
+          V175_BIO_FEMALE={keyteam(x) for x in ('Jeanne Richard','Célia Henaff','Camille Bened','Amandine Mengin','Lou Jeanmonnot','Julia Simon','Justine Braisaz-Bouchet','Océane Michelon','Sophie Chauveau','Fany Bertrand','Louise Roguet','Léonie Jeannier','Thaïs Royet','Tilia Polny')}
+          V175_BIO_MALE={keyteam(x) for x in V175_FRENCH_BIATHLON}-V175_BIO_FEMALE
+
+          def v175_bio_date(t,pub,allowed,agenda=False):
+              n=keyteam(t)
+              d=v174_day(t,pub,allowed)
+              if d:return d
+              if re.search(r'\b\d{1,2}\s+(?:janv\w*|fevr\w*|mars|avril|mai|juin|juillet|aout|sept\w*|oct\w*|nov\w*|dec\w*)\b',n):return None
+              weekdays=('lundi','mardi','mercredi','jeudi','vendredi','samedi','dimanche')
+              # "vendredi" dans une liste de départ publiée jeudi = date civile suivante,
+              # jamais le vendredi d'une autre semaine ni une date choisie depuis l'heure d'exécution.
+              for i,w in enumerate(weekdays):
+                  if re.search(r'\b'+w+r'\b',n):
+                      offset=(i-pub.date().weekday())%7 if agenda else -((pub.date().weekday()-i)%7)
+                      candidate=pub.date()+timedelta(days=offset)
+                      if candidate in allowed and abs(offset)<=2:return candidate
+              return None
+
+          def v175_bio_venue(t):
+              n=keyteam(t)
+              for v in V175_VENUES:
+                  vn=keyteam(v).removeprefix('le ')
+                  if re.search(r'\b'+re.escape(vn)+r'\b',n):return v
+              return ''
+
+          def v175_bio_discipline(t):
+              n=keyteam(t)
+              for pat,label in ((r'\brelais mixte simple\b','relais mixte simple'),(r'\brelais mixte\b','relais mixte'),(r'\bindividuel court\b','individuel court'),(r'\bmass start\b|\bmass start 60\b','mass start'),(r'\bsprints?\b','sprint'),(r'\bpoursuites?\b','poursuite'),(r'\bindividuels?\b','individuel'),(r'\brelais\b','relais')):
+                  if re.search(pat,n):return label
+              return ''
+
+          def v175_bio_sex(t,person=''):
+              n=keyteam(t);p=keyteam(person)
+              fem=bool(re.search(r'\b(?:femmes|feminin|feminine|dames|filles|bleues)\b',n));male=bool(re.search(r'\b(?:hommes|masculin|garcons)\b',n))
+              if fem and not male:return 'féminin'
+              if male and not fem:return 'masculin'
+              if p in V175_BIO_FEMALE:return 'féminin'
+              if p in V175_BIO_MALE:return 'masculin'
+              return ''
+
+          def v175_bio_comp(t):
+              n=keyteam(t)
+              if re.search(r'\bibu cup\b',n):return 'IBU Cup'
+              if 'coupe du monde' in n:return 'Coupe du monde'
+              if 'coupe de france' in n or 'samse national tour' in n:return 'Coupe de France'
+              if 'championnats du monde' in n:return 'Championnats du monde'
+              return ''
+
+          def v175_bio_existing(data,venue,disc,sex):
+              # Ne pas répéter un podium officiel déjà rendu, ni un Français de ce même podium.
+              return any(keyteam(venue).removeprefix('le ') in keyteam(c.get('course','')) and any(x in keyteam(c.get('course','')) for x in (keyteam(disc),{'poursuite':'verfolgung','individuel':'einzel','mass start':'massenstart','relais':'staffel'}.get(disc,disc))) and any(x in keyteam(c.get('course','')) for x in (keyteam(sex), 'frauen' if sex=='féminin' else 'manner')) for c in data.get('biathlon_courses',[]))
+
+          def v175_biathlon(raw,data,historique):
+              arts=[a for a in v175_articles(raw,data) if a.get('theme')=='Biathlon' and re.search(V175_BIATHLON_MEDIA,keyteam(a['media']))]
+              now=datetime.fromisoformat(raw['collecte']); today=now.date(); prior=datetime.fromisoformat(data['date_resultats']).date(); tomorrow=today+timedelta(days=1)
+              races={}; agenda={}; out={}; covered_titles=set()
+              for a in arts:
+                  t=v17_title(a);n=keyteam(t);pub=datetime.fromisoformat(a['publication'])
+                  venue=v175_bio_venue(t);disc=v175_bio_discipline(t);comp=v175_bio_comp(t)
+                  if not venue or not disc or re.search(r'\b(?:souvenir|retour sur|debrief|retrospective|en images|la semaine derniere|l an dernier|pour la premiere fois depuis)\b',n):continue
+                  # Résultats : au minimum deux médias distincts, même course et même date,
+                  # ou une date explicite avec confirmation de la spécialité d'un média de référence.
+                  explicit=v175_bio_date(t,pub,[prior])
+                  if (explicit==prior or (pub.date()==prior and not re.search(r'\b(?:hier|demain|\d{1,2} (?:janv\w*|fevr\w*|mars|avril|mai|juin|juillet|aout|sept\w*|oct\w*|nov\w*|dec\w*))\b',n))) and not re.search(r'\b(?:start list|listes? de depart|programme|presentation|a suivre|pronostic|avant course|aujourd hui.*suivi live)\b',n):
+                      name=v175_name(t)
+                      m=re.search(r'('+name+r')\s+(?:a |s[’\']est )?(?:remporte|gagne|s[’\']impose|l[’\']emporte)\b',t)
+                      if not m:
+                          m=re.search(r'\b(?:victoire|sprint masculin|sprint féminin)\s+(?:de|pour)\s+('+name+r')\b',t,re.I)
+                          # Case-insensitive title matching still needs actual capitalized names.
+                          if m and not re.fullmatch(name,m[1]):m=None
+                      if m:
+                          person=m[1];sex=v175_bio_sex(t,person)
+                          if sex:
+                              r=races.setdefault((venue,disc,sex,str(prior)),{'wins':{},'placements':{},'comps':set()})
+                              if comp:r['comps'].add(comp)
+                              r['wins'].setdefault(keyteam(person),[]).append((person,a,explicit==prior))
+                              # An explicitly ordered finish immediately after "devant".
+                              podium=re.search(r'\bdevant\s+('+name+r')\s+et\s+('+name+r')\b',t)
+                              if podium:
+                                  for rank,person2 in ((2,podium[1]),(3,podium[2])):
+                                      r['placements'].setdefault((rank,keyteam(person2)),[]).append((person2,a))
+                      for person in V175_FRENCH_BIATHLON:
+                          pn=keyteam(person);sex=v175_bio_sex(t,person)
+                          if not sex or pn not in n:continue
+                          pm=re.search(r'\b'+re.escape(pn)+r'\s+(?:(?:est|termine|finit|se classe)\s+(?:a la |la )?)?(2e|3e|4e|5e|6e|deuxieme|troisieme|quatrieme|cinquieme|sixieme)\b',n)
+                          if pm:
+                              rank={'deuxieme':2,'troisieme':3,'quatrieme':4,'cinquieme':5,'sixieme':6}.get(pm[1],int(pm[1][0]) if pm[1][0].isdigit() else 0)
+                              r=races.setdefault((venue,disc,sex,str(prior)),{'wins':{},'placements':{},'comps':set()})
+                              if comp:r['comps'].add(comp)
+                              r['placements'].setdefault((rank,pn),[]).append((person,a))
+                  # Agenda : une date ancrée à la publication, une course explicite et un
+                  # lieu. Aujourd'hui sans horaire uniquement avant 9 h (comme V17.3).
+                  if re.search(r'\b(?:listes? de depart|start lists?|start list|se dispute|se deroule|aura lieu|debutera|programme du|programme de)\b',n) and not re.search(r'\b(?:resultats|classement|suivi live|annul\w*|report\w*|programme tv)\b',n):
+                      d=v175_bio_date(t,pub,[today,tomorrow],True)
+                      if not d or (d==today and now.hour>=9) or not comp:continue
+                      if any(keyteam(venue).removeprefix('le ') in keyteam(x.get('lieu','')) and x.get('date')==str(d) for x in data.get('agenda_biathlon',[])):continue
+                      if any(keyteam(venue).removeprefix('le ') in keyteam(x.get('lieu','')) and any(c.get('date')==str(d) and c.get('statut') in ('Programmé','Liste de départ') for c in x.get('courses',[])) for x in raw.get('calendrier_ibu_v173',[])):continue
+                      sex=v175_bio_sex(t);plural=bool(re.search(r'\bsprints\b',n));k=(venue,comp,disc,str(d),sex)
+                      agenda[k]={'phrase':f'{"Aujourd’hui" if d==today else "Demain"}, à {venue}, '+('des ' if plural else 'un ')+disc+('s' if plural and not disc.endswith('s') else '')+(' '+sex if sex else '')+' '+('sont programmés' if plural else 'est programmé')+' en '+comp+'.','date':str(d),'source':a.get('lien',''),'titre':t,'media':a['media']}
+              # A second specialist can specify the exact podium without repeating the discipline.
+              for a in arts:
+                  t=v17_title(a); n=keyteam(t); pub=datetime.fromisoformat(a['publication'])
+                  venue=v175_bio_venue(t)
+                  if not venue or v175_bio_discipline(t) or pub.date()!=prior or re.search(r'\b(?:hier|souvenir|retour sur|retrospective|archives?|l an dernier)\b',n):continue
+                  name=v175_name(t)
+                  m=re.search(r'('+name+r')\s+(?:a |s[’\']est )?(?:remporte|gagne|s[’\']impose|l[’\']emporte)\b',t)
+                  podium=re.search(r'\bdevant\s+('+name+r')\s+et\s+('+name+r')\b',t)
+                  if not m or not podium:continue
+                  pn=keyteam(m[1]); sex=v175_bio_sex(t,m[1]); comp=v175_bio_comp(t)
+                  candidates=[r for (v,d,s,day),r in races.items() if v==venue and s==sex and pn in r['wins'] and (not comp or not r['comps'] or comp in r['comps'])]
+                  if len(candidates)!=1:continue
+                  r=candidates[0]
+                  if comp:r['comps'].add(comp)
+                  r['wins'][pn].append((m[1],a,False))
+                  for rank,person in ((2,podium[1]),(3,podium[2])):
+                      r['placements'].setdefault((rank,keyteam(person)),[]).append((person,a))
+              for (venue,disc,sex,day),r in races.items():
+                  if len(r['comps'])!=1 or v175_bio_existing(data,venue,disc,sex):continue
+                  comp=next(iter(r['comps']))
+                  candidates=[(pn,rows) for pn,rows in r['wins'].items() if len({keyteam(a['media']) for _,a,_ in rows})>=2 or any(explicit and 'nordic mag' in keyteam(a['media']) for _,a,explicit in rows)]
+                  if len(candidates)!=1 or len(r['wins'])>1:continue # aucun vainqueur en cas de contradiction
+                  pn,rows=candidates[0];winner=rows[0][0];sources=[a for _,a,_ in rows]
+                  label=disc+' '+('féminine' if sex=='féminin' and disc=='poursuite' else sex)
+                  p=f'À {venue}, en {comp}, {winner} remporte le {label}'
+                  if disc=='poursuite':p=p.replace('remporte le poursuite','remporte la poursuite')
+                  ranks={}
+                  for (rank,nm),entries in r['placements'].items():
+                      if nm==pn:continue
+                      # Explicit place reported by one trusted specialist in same dated event
+                      # and no contradictory place, only when winner already corroborated.
+                      if rank in ranks and ranks[rank][0]!=nm:ranks[rank]=('',[])
+                      else:ranks[rank]=(nm,entries)
+                  details=[]
+                  for rank,(nm,entries) in sorted(ranks.items()):
+                      if not nm or not entries or any(k!=rank and other==nm for k,(other,_) in ranks.items()):continue
+                      person=entries[0][0];sources=[a for _,a in entries]+sources
+                      if rank<=3 or nm in V175_BIO_FEMALE|V175_BIO_MALE:details.append(f'{person} termine {rank}e')
+                  if details:p+=' ; '+', tandis que '.join(details)
+                  e={'cle':'biathlon_resultat|'+keyteam(comp)+'|'+keyteam(venue)+'|'+keyteam(disc)+'|'+keyteam(sex)+'|'+day,'sujet':keyteam(venue),'type_evenement':'biathlon_resultat','statut':'confirme','destination':'','duree':'','echeance':day}
+                  v175_add_fact(out,'hiver|Biathlon',p,sources,historique,data,e)
+                  covered_titles.update(keyteam(v17_title(a)) for a in sources)
+              data['titres_recents']=[a for a in data['titres_recents'] if keyteam(v17_title(a)) not in covered_titles]
+              V175_DIAG['biathlon']={'articles_eligibles':len(arts),'resultats_secours':out.get('hiver|Biathlon',[]),'agenda_secours':list(agenda.values()),'collecte_officielle':raw.get('diagnostic_ibu_v175',{})}
+              return out,[x['phrase'] for x in agenda.values()]
+
+
           if __name__=='__main__':
               from google import genai
               raw=json.loads(Path('donnees-france.json').read_text(encoding='utf-8'))
+              V175_DIAG.clear()
               raw=v174_reclasser(raw)
               data=filtrer_euroligue(compact(raw))
               data['titres_recents']=[a for a in data['titres_recents'] if v16_winter_allowed(a['theme'],a['titre'])]
@@ -5256,6 +5873,7 @@ jobs:
               v173_fresh_agenda(raw,data)
               data['prochains_matchs_clubs'],duplicates_v174=v13_agenda(data['prochains_matchs_clubs'])
               V174_DIAG['doublons_agenda']=duplicates_v174
+              v175_clean_fixtures(data)
               data['reactions_favoris']=reactions_after_match(raw,datetime.fromisoformat(data['date_resultats']).date(),data['scores_clubs_identifies'])
               complements,preuves_complements=complements_verifies(raw,data)
               for reaction in data['reactions_favoris']:
@@ -5290,7 +5908,11 @@ jobs:
               data['diagnostic_v17']['v174']=V174_DIAG
               for key,phrases in v173_verified_facts(raw,data,historique).items():
                   complements.setdefault(key,[])[:0]=phrases
-              agenda_ibu_v173=v173_biathlon_agenda(raw,data)
+              v175_merge_protected(complements,v175_structured_news(raw,data,historique))
+              bio_facts_v175,bio_agenda_v175=v175_biathlon(raw,data,historique)
+              v175_merge_protected(complements,bio_facts_v175)
+              agenda_ibu_v173=v173_biathlon_agenda(raw,data)+bio_agenda_v175
+              data['diagnostic_v17']['v175']=V175_DIAG
               data['diagnostic_v17']['v173']=V173_DIAG
               exclus=list(V17_DIAG['doublons'])
               data['actualites_deja_diffusees']=exclus
@@ -5352,7 +5974,11 @@ jobs:
               complements=v17_filter_final(complements)
               texte,audit,phrases_diffusees=assembler_v13(sections,commentaires,complements,consequences,intro,data,historique)
               texte=re.sub(r'\bFV Paris\b','les Français Volants de Paris',texte,flags=re.I)
-              data['diagnostic_v17']['revision']='17.4'
+              data['diagnostic_v17']['revision']='17.5'
+              V175_DIAG['diffuses']=[r['phrase'] for r in V175_DIAG.get('faits_proteges',[]) if r['phrase'] in phrases_diffusees]
+              V175_DIAG['non_diffuses']=[r['phrase'] for r in V175_DIAG.get('faits_proteges',[]) if r['phrase'] not in phrases_diffusees]
+              if re.search(r'\bCDF reçoit\b|\bCDF affronte\b|\bCDF contre\b',texte,re.I):raise RuntimeError('Fausse affiche détectée avant synthèse vocale')
+              if V175_DIAG['non_diffuses']:raise RuntimeError('Faits protégés V17.5 absents du journal : '+str(V175_DIAG['non_diffuses']))
               V174_DIAG['diffuses']=[p for p in cycling_facts_v174 if p in phrases_diffusees]
               V174_DIAG['non_diffuses']=[p for p in cycling_facts_v174 if p not in phrases_diffusees]
               if V174_DIAG['non_diffuses']:raise RuntimeError('Actualités cyclistes vérifiées absentes du journal : '+str(V174_DIAG['non_diffuses']))
@@ -5365,7 +5991,7 @@ jobs:
               data['diagnostic_v15']['controle_final']={'scores_verifies':len(scores_sections),'favoris_non_resolus':data['diagnostic_v14']['favoris_non_resolus'],'poules_non_couvertes':{c:x['poules_attendues']-x['poules_verifiees'] for c,x in data['diagnostic_v15']['poules'].items()},'coupe_hockey':data['diagnostic_v15']['coupe_hockey'],'transitions':list(dict.fromkeys(k.split('|')[0] for k in audit)),'statut':'partielle' if data['diagnostic_v14']['favoris_non_resolus'] or (data['diagnostic_v15']['coupe_hockey']['statut']=='à vérifier') or any(x['poules_verifiees']<x['poules_attendues'] for x in data['diagnostic_v15']['poules'].values()) else 'scores et poules identifiés couverts'}
               if re.search(r'Le résultat de .{1,100} reste à confirmer',texte,re.I): raise RuntimeError('Un résultat non vérifié ne doit pas être diffusé.')
               data['diagnostic_v14']['couverture_finale']={'scores_source':len(data['scores_clubs_identifies']),'scores_controles':len(scores_sections),'scores_absents':omitted,'favoris_non_resolus':data['diagnostic_v14']['favoris_non_resolus'],'statut_couverture':'partielle' if data['diagnostic_v14']['favoris_non_resolus'] else 'tous les matchs prioritaires identifiés sont couverts'}
-              mode+="-chronique-v17.4"
+              mode+="-chronique-v17.5"
               data["diagnostic_v13"]["mots_journal"]=len(texte.split())
               Path("donnees-compactes-france.json").write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf-8")
               # Only actual on-air phrases, including protected source-based statements, enter the event memory.
@@ -5420,7 +6046,7 @@ jobs:
           python - <<'PY'
           import os, json
           from pathlib import Path
-          identite = {'version_programme': 'France V17', 'revision_programme': '17.4', 'depot': os.environ['GITHUB_REPOSITORY'], 'commit': os.environ['GITHUB_SHA'], 'run_id': os.environ['GITHUB_RUN_ID'], 'publication_autorisee': os.environ.get('PUBLICATION_AUTORISEE') == 'true'}
+          identite = {'version_programme': 'France V17', 'revision_programme': '17.5', 'depot': os.environ['GITHUB_REPOSITORY'], 'commit': os.environ['GITHUB_SHA'], 'run_id': os.environ['GITHUB_RUN_ID'], 'publication_autorisee': os.environ.get('PUBLICATION_AUTORISEE') == 'true'}
           for nom in ('controle-editorial-france.json', 'diagnostic-sources-sportives.json', 'donnees-compactes-france.json'):
               p = Path(nom)
               d = json.loads(p.read_text(encoding='utf-8'))
