@@ -31,7 +31,7 @@ jobs:
         env:
           DEPOT_ATTENDU: guillaumesimorre09-jpg/reveil-sports-france
         run: |
-          echo "France V17 | dépôt=$GITHUB_REPOSITORY | commit=$GITHUB_SHA | run=$GITHUB_RUN_ID"
+          echo "France V17.4 | dépôt=$GITHUB_REPOSITORY | commit=$GITHUB_SHA | run=$GITHUB_RUN_ID"
           if [ "$GITHUB_REPOSITORY" != "$DEPOT_ATTENDU" ]; then
             echo "::error::Ce programme France ne doit pas être exécuté dans un autre dépôt."
             exit 1
@@ -317,6 +317,20 @@ jobs:
            ('Fenix Toulouse', 'handball ("Fenix Toulouse" OR "FENIX" Toulouse)'),
            ('France handball', 'handball "équipe de France"'),
            ('Cyclisme', 'cyclisme (résultats OR course OR coureurs français OR transfert)'),
+           ('Cyclisme - Paul Seixas', '"Paul Seixas" (cyclisme OR tour OR programme OR calendrier OR participation OR annonce OR résultats OR classique)'),
+           ('Cyclisme - Français', 'cyclisme ("Romain Grégoire" OR "Lenny Martinez" OR "Kévin Vauquelin" OR "Paul Magnier" OR "Julian Alaphilippe" OR "Christophe Laporte")'),
+           ('Cyclisme - Françaises', 'cyclisme ("Pauline Ferrand-Prévot" OR "Juliette Labous" OR "Évita Muzic" OR "Cédrine Kerbaol" OR "Marion Bunel")'),
+           ('Cyclisme - Grands tours', 'cyclisme ("Tour de France" OR Giro OR Vuelta) (participation OR programme OR parcours OR sélection OR résultats OR podium OR réaction)'),
+           ('Cyclisme - Monuments 1', 'cyclisme ("Milan-San Remo" OR "Tour des Flandres" OR "Paris-Roubaix")'),
+           ('Cyclisme - Monuments 2', 'cyclisme ("Liège-Bastogne-Liège" OR "Tour de Lombardie" OR "Il Lombardia")'),
+           ('Cyclisme - Classiques ardennaises', 'cyclisme ("Amstel Gold Race" OR "Flèche wallonne" OR "Strade Bianche" OR "classiques ardennaises")'),
+           ('Cyclisme - Classiques flandriennes', 'cyclisme ("Gand-Wevelgem" OR "E3 Saxo Classic" OR "À travers les Flandres" OR "Omloop Het Nieuwsblad")'),
+           ('Cyclisme - Grandes classiques', 'cyclisme ("Paris-Tours" OR "Bretagne Classic" OR "Classique de Saint-Sébastien" OR "Grand Prix cycliste de Québec" OR "Grand Prix cycliste de Montréal")'),
+           ('Cyclisme - Courses par étapes', 'cyclisme ("Paris-Nice" OR "Tirreno-Adriatico" OR "Tour de Suisse" OR "Tour du Pays basque" OR "Tour de Romandie" OR "Tour de Catalogne" OR "Critérium du Dauphiné")'),
+           ('Cyclisme - Féminines', 'cyclisme féminin ("Tour de France Femmes" OR "Paris-Roubaix" OR "Tour des Flandres" OR "Milan-San Remo" OR "Liège-Bastogne-Liège" OR "Strade Bianche" OR Giro OR Vuelta)'),
+           ('Cyclisme - Officiels et équipes', 'cyclisme (programme OR résultats OR annonce OR sélection OR calendrier) (site:uci.org OR site:ffc.fr OR site:letour.fr OR site:giroditalia.it OR site:lavuelta.es OR "Decathlon CMA CGM")'),
+           ('Cyclisme - Résultats et réactions', 'cyclisme (victoire OR podium OR résultats OR réaction OR entretien OR classement UCI) (site:directvelo.com OR site:cyclismactu.net OR site:lequipe.fr OR site:eurosport.fr OR site:franceinfo.fr)'),
+           ('Cyclisme - Agenda et UCI', 'cyclisme ("classement UCI" OR "calendrier UCI" OR départ OR "a lieu" OR "se dispute") (course OR classique OR WorldTour)'),
            ('Biathlon', 'biathlon (France OR français OR françaises OR résultats)'),
            ('Biathlon - podiums', 'site:dicodusport.fr biathlon (résultats OR classement OR podium) (sprint OR poursuite OR individuel OR relais OR mass start)'),
            ('Biathlon - résultats ciblés', 'biathlon (podium OR remporte OR troisième OR deuxième OR classement) (sprint OR poursuite OR individuel OR relais OR mass start)'),
@@ -708,7 +722,7 @@ jobs:
                       seen.add(key)
                       articles.append({'titre':title,'publication':date.astimezone(now.tzinfo).isoformat(),'media':entry.get('source',{}).get('title',''),'lien':entry.get('link','')})
                   articles.sort(key=lambda a:a['publication'], reverse=True)
-                  result.update(status='ok', nombre_recent=len(articles), articles=articles[:30])
+                  result.update(status='ok', nombre_recent=len(articles), articles=articles[:60 if name.startswith('Cyclisme') else 30])
               except Exception as e:
                   result.update(status='erreur', erreur=str(e)[:400])
               return result
@@ -731,7 +745,7 @@ jobs:
           mma=collect_mma()
           mma['secours']=mma_secours()
           pfl=collect_mma('pfl',7)
-          report = [f'TEST COLLECTE FRANCE V17 - {now:%d/%m/%Y %H:%M}', 'Un contenu accessible ne garantit pas des scores complets ou a jour.', '', 'PAGES DE RESULTATS ET CLUBS']
+          report = [f'TEST COLLECTE FRANCE V17.4 - {now:%d/%m/%Y %H:%M}', 'Un contenu accessible ne garantit pas des scores complets ou a jour.', '', 'PAGES DE RESULTATS ET CLUBS']
           for p in pages:
               report.append(f"{p['source']} : {p['status']} | {p.get('caracteres',0)} caracteres | {p.get('indices_scores',0)} indices de scores | {p.get('indices_dates',0)} indices de dates")
               if p.get('erreur'): report.append('  '+p['erreur'])
@@ -2002,7 +2016,7 @@ jobs:
                       seen.add(key)
                       news.append({'theme':group['source'],'titre':title[:350],'publication':a['publication'],'media':a.get('media','')})
                       count+=1
-                      if count>=(24 if group['source'] in ('MSB','Fenix Toulouse','Magnus et coupe de France','Hockey - resultats','Albi et Narbonne XV','Dragons Catalans','Toulouse XIII','Belougas') else 24 if group['source'].startswith('Biathlon') else 8): break
+                      if count>=(24 if group['source'] in ('MSB','Fenix Toulouse','Magnus et coupe de France','Hockey - resultats','Albi et Narbonne XV','Dragons Catalans','Toulouse XIII','Belougas') else 24 if group['source'].startswith('Biathlon') else 40 if group['source']=='Cyclisme' else 8): break
               for p in raw['pages']:
                   if p.get('status')!='a_verifier': continue
                   lines=p.get('extrait','').splitlines()
@@ -3509,7 +3523,7 @@ jobs:
                       nnews=[p for p in nnews if not any(t in norm(p) for t in ('hongrie','pays-bas','pays bas'))]
                   if not (core or extra or nnews or ranks or fav): continue
                   # A competition name introduces a complete paragraph, rather than a standalone announcement.
-                  prefix={'Top 14':'Dans le Top 14,','Pro D2':'En Pro D2,','Nationale':'En Nationale,','Champions Cup':'En Champions Cup,','Challenge Cup':'En Challenge Cup,','Super XIII':'Dans le Super XIII,','Élite 2':'En Élite 2,','StarLigue':'En StarLigue,','Betclic Élite':'En Betclic Élite,','Équipe de France de hockey':'Pour l’équipe de France de hockey,','Équipe de France de handball':'Du côté des Bleues du handball,','Ski de bosses':'En ski de bosses,','PFL':'Au PFL,','UFC':'À l’UFC,'}.get(c,('En '+c+',' if not c.startswith(('Autres','XV de','XIII de','Équipe')) else ''))
+                  prefix={'Top 14':'Dans le Top 14,','Pro D2':'En Pro D2,','Nationale':'En Nationale,','Champions Cup':'En Champions Cup,','Challenge Cup':'En Challenge Cup,','Super XIII':'Dans le Super XIII,','Élite 2':'En Élite 2,','StarLigue':'En StarLigue,','Betclic Élite':'En Betclic Élite,','Équipe de France de hockey':'Pour l’équipe de France de hockey,','Équipe de France de handball':'Du côté des Bleues du handball,','Ski de bosses':'En ski de bosses,','Cyclisme sur route':'','PFL':'Au PFL,','UFC':'À l’UFC,'}.get(c,('En '+c+',' if not c.startswith(('Autres','XV de','XIII de','Équipe')) else ''))
                   inline=[]
                   if c=='Challenge Cup' and core and 'Sur les autres terrains,' in core:
                       inline=[p for p in extra if 'castraise' in norm(p) and 'reaction' in norm(p)]
@@ -4923,9 +4937,304 @@ jobs:
               except Exception as e:diag['erreur_reparation_v173']=type(e).__name__
               return result
 
+          # V17.4 — Cyclisme : reclassement avant dédoublonnage, annonces protégées et mémoire par épreuve.
+          V174_DIAG={}
+          V174_RACES={
+           'Tour de France':r'\btour de france\b|\bgrande boucle\b', 'Giro':r'\bgiro(?: d italia)?\b|\btour d italie\b', 'Vuelta':r'\bvuelta(?: a espana)?\b|\btour d espagne\b',
+           'Milan-San Remo':r'\bmilan san remo\b|\bmilano sanremo\b|\bmilan sanremo\b', 'Tour des Flandres':r'\btour des flandres\b|\bronde van vlaanderen\b',
+           'Paris-Roubaix':r'\bparis roubaix\b', 'Liège-Bastogne-Liège':r'\bliege bastogne liege\b|\bla doyenne\b', 'Tour de Lombardie':r'\btour de lombardie\b|\bil lombardia\b|\bgiro di lombardia\b',
+           'Strade Bianche':r'\bstrade bianche\b', 'Amstel Gold Race':r'\bamstel gold race\b', 'Flèche wallonne':r'\bfleche wallonne\b', 'Gand-Wevelgem':r'\bgand wevelgem\b|\bgent wevelgem\b',
+           'E3 Saxo Classic':r'\be3 saxo(?: classic)?\b|\bgrand prix e3\b', 'À travers les Flandres':r'\ba travers les flandres\b|\bdwars door vlaanderen\b', 'Classique de Saint-Sébastien':r'\bclassique de saint sebastien\b|\bclasica san sebastian\b',
+           'Bretagne Classic':r'\bbretagne classic\b|\bgrand prix de plouay\b', 'Paris-Tours':r'\bparis tours\b', 'Omloop Het Nieuwsblad':r'\bomloop het nieuwsblad\b',
+           'Grand Prix de Québec':r'\bgrand prix(?: cycliste)? de quebec\b', 'Grand Prix de Montréal':r'\bgrand prix(?: cycliste)? de montreal\b',
+           'Paris-Nice':r'\bparis nice\b', 'Tirreno-Adriatico':r'\btirreno adriatico\b', 'Tour de Suisse':r'\btour de suisse\b', 'Tour du Pays basque':r'\btour du pays basque\b|\bitzulia\b',
+           'Tour de l’Algarve':r'\btour de l algarve\b|\bvolta ao algarve\b|\b(?:reprise|debut) en algarve\b', 'Critérium du Dauphiné':r'\bcriterium du dauphine\b|\btour auvergne rhone alpes\b',
+           'Tour de Catalogne':r'\btour de catalogne\b|\bvolta a catalunya\b', 'Tour de Romandie':r'\btour de romandie\b', 'classiques ardennaises':r'\b(?:triptyque ardennais|classiques ardennaises)\b',
+           'Championnats du monde':r'\bmondiaux(?: de cyclisme| a domicile)?\b|\bchampionnats du monde(?: de cyclisme| sur route)?\b', 'Championnats de France':r'\bchampionnats de france(?: de cyclisme| sur route)?\b'}
+          V174_MONUMENTS={'Milan-San Remo','Tour des Flandres','Paris-Roubaix','Liège-Bastogne-Liège','Tour de Lombardie'}
+          V174_TOURS={'Tour de France','Giro','Vuelta'}
+          V174_FR=('Paul Seixas','Romain Grégoire','Lenny Martinez','Kévin Vauquelin','Julian Alaphilippe','David Gaudu','Valentin Madouas','Benoît Cosnefroy','Christophe Laporte','Arnaud Démare','Axel Laurance','Rémi Cavagna','Alex Baudin','Mathieu Burgaudeau','Guillaume Martin','Dorian Godon','Clément Champoussin','Émilien Jeannière','Paul Magnier','Bastien Tronchon','Jordan Jegat','Pauline Ferrand-Prévot','Juliette Labous','Évita Muzic','Cédrine Kerbaol','Marion Bunel','Victoire Berteau','Aude Biannic','Audrey Cordon-Ragot')
+          V174_WOMEN={keyteam(x) for x in ('Pauline Ferrand-Prévot','Juliette Labous','Évita Muzic','Cédrine Kerbaol','Marion Bunel','Victoire Berteau','Aude Biannic','Audrey Cordon-Ragot')}
+          V174_TRUST=r'\b(?:l equipe|equipe france fr|france 24|franceinfo|france info|ici fr|le figaro|reuters|afp|ouest france|le parisien|eurosport|cyclism actu|directvelo|direct velo|cyclingnews|velopro|velo101|uci|union cycliste internationale|ffc|federation francaise de cyclisme|decathlon cma cgm|tour de france|centre presse aveyron|rmc sport|letelegramme|le telegramme)\b'
+          V174_BAD=r'\b(?:pourrait|aurait|rumeur\w*|pressenti\w*|envisage\w*|espere participer|souhaite participer|veut participer|pronostic\w*|programme tv|replay|retrospective|archives?|souvenir|il y a \d+ ans|retour sur la saison|annonce choc|grosse annonce|menace|pas au depart|renonce|ne participera pas|ne disputera pas|forfait)\b'
+          V174_CONFIRM=r'\b(?:confirm\w*\s+(?:sa |la )?participation|participation\s+confirm\w*|participera|participeront|disputera|disputeront|sera (?:bien )?au depart|seront au depart|au depart du|repart pour|retour (?:sur|au|dans le) (?:le )?|de retour sur|officialis\w*\s+(?:sa |la )?participation|annonce\w*\s+(?:sa |la )?participation|prendra le depart|a choisi de disputer)\b'
+          V174_PROGRAM=r'\b(?:devoil\w*|present\w*|annonc\w*|officialis\w*)\b.*\b(?:programme|calendrier)\b|\b(?:programme|calendrier)\b.*\b(?:devoil\w*|present\w*|annonc\w*|officialis\w*)\b'
+
+          def v174_races(t):
+              n=keyteam(t); hits=[(m.start(),race) for race,pattern in V174_RACES.items() if (m:=re.search(pattern,n))]
+              # Giro di Lombardia est un Monument, non le Giro d'Italie.
+              if any(r=='Tour de Lombardie' for _,r in hits) and not re.search(r'\btour d italie\b|\bgiro d italia\b',n):hits=[(i,r) for i,r in hits if r!='Giro']
+              return [r for _,r in sorted(hits)]
+
+          def v174_name(t):
+              n=keyteam(t)
+              matches=[(n.find(keyteam(x)),x) for x in V174_FR if re.search(r'\b'+re.escape(keyteam(x))+r'\b',n)]
+              if matches:return min(matches)[1]
+              if re.search(r'\bseixas\b',n):return 'Paul Seixas'
+              # Generic named winner/participant, only directly linked to the action in the title.
+              m=re.match(r'^(?:Cyclisme(?: sur route)?\s*[:.,-]\s*)?([A-ZÀ-ÖØ-Þ][^\W\d_]+(?:[’\-][^\W\d_]+)*(?:\s+(?:van|de|der|den|del|d[’\']|[A-ZÀ-ÖØ-Þ][^\W\d_]+(?:[’\-][^\W\d_]+)*)){1,4})\s+(?:remporte|gagne|s’impose|s\'impose|a remporté|a gagné|confirme|participera|disputera|sera|prendra|dévoile|vise|est|prend|occupe)\b',t)
+              if m and not re.search(r'\b(?:tour|giro|vuelta|paris|cyclisme|classement|uci|championnat|grand prix)\b',keyteam(m[1])):return m[1]
+              return ''
+
+          def v174_is_cycle(title,theme=''):
+              n=keyteam(title)
+              if re.search(r'\b(?:formule 1|f1|motogp|automobile)\b',n):return False
+              if re.search(r'\b(?:cyclisme|cycliste\w*|cyclo cross|peloton|seixas)\b',n):return True
+              races=v174_races(title)
+              # Avoid the ambiguous national/world competitions and road/place names outside cycling.
+              if any(r not in ('Championnats du monde','Championnats de France','classiques ardennaises','Giro','Tour de Lombardie') for r in races):return True
+              return famille_fr(theme)=='cyclisme' or bool(v174_name(title) and (races or re.search(r'\b(?:uci|coureur\w*|peloton)\b',n)))
+
+          def v174_priority(a):
+              t=v17_title(a); n=keyteam(t); races=v174_races(t)
+              if not v174_is_cycle(t,a.get('theme','')) or '?' in t or re.search(V174_BAD,n):return False
+              return bool((races or v174_name(t)) and re.search(V174_CONFIRM+'|'+V174_PROGRAM+r'|\b(?:podium|remport\w*|s impose|gagn\w*|parcours|forfait|classement uci|mondiaux|reagi\w*|declare|explique)\b',n))
+
+          _v174_fav_old=favori_actualite
+          _v174_eligible_old=news_eligible
+          _v174_protect_old=titre_protege
+          _v174_comp_old=competition_fr
+          _v174_team_old=v13_team
+
+          def favori_actualite(a):return _v174_fav_old(a) or v174_priority(a)
+
+          def news_eligible(a,now,theme):
+              if v174_is_cycle(v17_title(a),theme) and (event:=v174_record(v17_title(a))) and event['echeance'] in (str(now.year),str(now.year+1)) and media_pertinent(a,'Cyclisme'):
+                  try: return timedelta(minutes=-5)<=now-datetime.fromisoformat(a['publication'])<=timedelta(hours=24)
+                  except (ValueError,TypeError,KeyError):return False
+              return _v174_eligible_old(a,now,theme)
+
+          def titre_protege(a):
+              # No raw cycling headlines in fallback: verified structured facts below are the only automatic news.
+              if v174_is_cycle(v17_title(a),a.get('theme','')):return ''
+              return _v174_protect_old(a)
+
+          def competition_fr(label,famille,texte=''):
+              if famille=='cyclisme' and (v174_races(texte) or not re.search(r'\b(?:piste|vtt|cyclo cross)\b',keyteam(texte+' '+label))):return 'Cyclisme sur route'
+              return _v174_comp_old(label,famille,texte)
+
+          def v13_team(t,c):
+              if c=='Ligue Magnus':return _v174_team_old(v16_hteam(t),c)
+              return _v174_team_old(t,c)
+
+          def v174_reclasser(raw):
+              V174_DIAG.clear(); V174_DIAG.update(reclassements=[],candidats=[],faits_proteges=[],doublons=[],agenda=[],ecartes=[])
+              cycling={}; others=[]
+              for g in raw['actualites']:
+                  if g['source'].startswith('Réactions après-match - '):others.append(g);continue
+                  keep=[]
+                  for a in g.get('articles',[]):
+                      t=v17_title(a)
+                      if v174_is_cycle(t,g['source']):
+                          k=keyteam(t); x=dict(a,theme='Cyclisme')
+                          if k not in cycling or famille_fr(g['source'])=='cyclisme':cycling[k]=x
+                          if famille_fr(g['source'])!='cyclisme':V174_DIAG['reclassements'].append({'titre':t,'origine':g['source'],'destination':'Cyclisme'})
+                      else:keep.append(a)
+                  if famille_fr(g['source'])!='cyclisme' or not g.get('articles'):others.append(dict(g,articles=keep) if 'articles' in g else g)
+              # Keep the original groups in raw collection file; only the editorial copy is consolidated.
+              pool=sorted(cycling.values(),key=lambda a:(not v174_priority(a),a.get('publication','')),reverse=False)
+              V174_DIAG['articles_cyclisme']=len(pool)
+              return dict(raw,actualites=[{'source':'Cyclisme','status':'ok','articles':pool,'nombre_recent':len(pool)}]+others)
+
+          def v174_year(t):
+              yrs=set(re.findall(r'\b20\d{2}\b',keyteam(t)))
+              return next(iter(yrs)) if len(yrs)==1 else ''
+
+          def v174_sex(t,name=''):
+              n=keyteam(t)
+              if keyteam(name) in V174_WOMEN or re.search(r'\b(?:femmes|feminin\w*|women|femmes avec zwift)\b',n):return 'f'
+              if name and keyteam(name) in {keyteam(x) for x in V174_FR} or re.search(r'\b(?:masculin\w*|hommes|men)\b',n):return 'm'
+              return 'non_precise'
+
+          def v174_evt(kind,subject,race,year,sex='non_precise',status='confirme',detail=''):
+              return {'cle':'cyclisme_'+kind+'|'+keyteam(subject)+'|'+keyteam(race)+'|'+year+'|'+sex,'sujet':keyteam(subject),'type_evenement':'cyclisme_'+kind,'statut':status,'destination':'','duree':'','echeance':year,'detail_v174':detail}
+
+          def v174_label(race,sex):
+              if sex!='f': return race
+              return {'Tour de France':'Tour de France Femmes','Giro':'Giro féminin','Vuelta':'Vuelta féminine','classiques ardennaises':'classiques ardennaises féminines','Strade Bianche':'Strade Bianche féminines'}.get(race,race+' féminin' if race not in ('Championnats du monde','Championnats de France') else race+' féminins')
+
+          def v174_record(t):
+              n=keyteam(t); races=v174_races(t); name=v174_name(t); year=v174_year(t); sex=v174_sex(t,name)
+              if not races or not year or '?' in t or re.search(V174_BAD,n):return None
+              if name and re.search(V174_PROGRAM,n):
+                  return v174_evt('programme',name,'saison',year,sex,detail=';'.join(races))
+              if name and re.search(V174_CONFIRM,n):
+                  # Prefer the nearest race after the action, not the first incidental race reference.
+                  action=re.search(V174_CONFIRM,n); tail=n[action.end():]; after=v174_races(tail)
+                  race=next(iter(after),races[0])
+                  # E.g. a headline about a team-mate reacting is not a confirmation by that rider.
+                  if re.search(r'\b(?:valide sa participation|reagit a|reagit au|commente|selon lui)\b',n):return None
+                  return v174_evt('participation',name,race,year,sex,detail='podium' if re.search(r'\b(?:vise|objectif|ambition|espere|veut)\b.{0,50}\bpodium\b',n) else '')
+              if re.search(r'\bparcours\b',n) and re.search(r'\b(?:devoil\w*|present\w*|officialis\w*)\b',n):return v174_evt('parcours','',races[0],year,sex)
+              return None
+
+          _v174_event_old=v17_event
+          _v174_same_old=meme_sujet
+          _v174_seen_old=deja_diffuse
+          _v174_evolution_old=v17_evolution
+          _v174_register_old=v172_register_history
+
+          def v172_register_history(rows):
+              _v174_register_old(rows)
+              _v174_event_old.cache_clear()
+              v17_event.cache_clear()
+
+          @lru_cache(maxsize=8192)
+          def v17_event(text):
+              e=v174_record(text)
+              return e if e else _v174_event_old(text)
+
+          def v174_isc(e):return str(e.get('type_evenement','')).startswith('cyclisme_')
+
+          def v17_evolution(new,old):
+              if v174_isc(new) and v174_isc(old):
+                  if new['statut']!=old['statut']:return new['statut'] in ('confirme','annule')
+                  if new['type_evenement'] in ('cyclisme_resultat','cyclisme_podium'):return False
+                  # A newly verified objective or a new named race is a substantive development.
+                  old_details=set(filter(None,old.get('detail_v174','').split(';'))); new_details=set(filter(None,new.get('detail_v174','').split(';')))
+                  return bool(new_details-old_details)
+              return _v174_evolution_old(new,old)
+
+          def meme_sujet(a,b):
+              ea=V17_EVENT_INDEX.get(a) or v17_event(a); eb=V17_EVENT_INDEX.get(b) or v17_event(b)
+              if v174_isc(ea) or v174_isc(eb):
+                  return bool(v174_isc(ea) and v174_isc(eb) and v17_same(ea,eb) and not (v17_evolution(ea,eb) or v17_evolution(eb,ea)))
+              return _v174_same_old(a,b)
+
+          def deja_diffuse(text,historique,date):
+              e=V17_EVENT_INDEX.get(text) or v17_event(text)
+              if v174_isc(e):
+                  matches=[]
+                  for r in historique:
+                      if r.get('date','')>date:continue
+                      old=r.get('evenement_v17') or v17_event(r.get('texte',''))
+                      if not v174_isc(old):old=v17_event(r.get('texte',''))
+                      if v17_same(e,old):matches.append((r.get('date',''),old))
+                  if not matches:return False
+                  return not v17_evolution(e,max(matches,key=lambda x:x[0])[1])
+              return _v174_seen_old(text,historique,date)
+
+          def v174_day(t,published,allowed):
+              n=keyteam(t); pub=published.date()
+              d=date_on_line(t,allowed)
+              if d:return d
+              if re.search(r'\b\d{1,2}\s+(?:janv\w*|fevr\w*|mars|avril|mai|juin|juillet|aout|sept\w*|oct\w*|nov\w*|dec\w*)\b',n):return None
+              # Relative expressions are anchored to the publication date in Paris, not the run date.
+              for pattern,offset in ((r'\baujourd hui\b|\bce matin\b',0),(r'\bdemain\b',1),(r'\bhier\b',-1)):
+                  if re.search(pattern,n) and pub+timedelta(days=offset) in allowed:return pub+timedelta(days=offset)
+              return None
+
+          def v174_protected(raw,data,historique):
+              now=datetime.fromisoformat(raw['collecte']); today=now.date(); yesterday=today-timedelta(days=1); tomorrow=today+timedelta(days=1)
+              articles=[a for a in v17_all_articles(raw,data) if a.get('theme')=='Cyclisme' and v173_date_recent(a,now) and media_pertinent(a,'Cyclisme')]
+              trusted=lambda a:bool(re.search(V174_TRUST,keyteam(a.get('media',''))))
+              groups={}; agenda={}
+              def add(e,phrase,a):
+                  groups.setdefault(e['cle'],[]).append((e,phrase,a))
+              def race_subject(label):return ('Les '+label if label.startswith(('classiques ardennaises','Strade Bianche','Championnats')) else 'La '+label if label.startswith(('Vuelta','Flèche','Classique','Bretagne')) else 'Le '+label if label.startswith(('Tour','Giro','Grand Prix','Critérium')) else label)
+              def course_de(label):return ('du '+label if label.startswith(('Tour','Giro','Grand Prix','Critérium')) else 'de la '+label if label.startswith(('Vuelta','Flèche','Classique','Bretagne')) else 'de '+label)
+              for a in articles:
+                  t=v17_title(a); n=keyteam(t); name=v174_name(t); races=v174_races(t); year=v174_year(t); sex=v174_sex(t,name); pub=datetime.fromisoformat(a['publication'])
+                  if not trusted(a) or '?' in t or re.search(V174_BAD,n):continue
+                  e=v174_record(t)
+                  if e and e['echeance'] not in (str(today.year),str(today.year+1)):e=None
+                  if e and e['type_evenement']=='cyclisme_participation':
+                      race=next((x for x in races if keyteam(x)==e['cle'].split('|')[2]),'')
+                      if race:
+                          phrase=f'{name} a confirmé sa participation à {race_subject(v174_label(race,sex)).replace("Le ","le ",1).replace("La ","la ",1).replace("Les ","les ",1)} en {year}'
+                          phrase=phrase.replace('à le ','au ').replace('à les ','aux ')
+                          add(e,phrase,a)
+                  elif e and e['type_evenement']=='cyclisme_programme':
+                      # List only races explicitly named in the published programme, never infer a complete schedule.
+                      labels=[race_subject(v174_label(r,sex)).replace('Le ','le ',1).replace('La ','la ',1).replace('Les ','les ',1) for r in races]
+                      # A single programme headline can prove the other races; a confirmed grand tour is handled separately.
+                      add(e,f'{name} a dévoilé son programme pour {year}, avec notamment '+', '.join(labels[:-1])+(' et '+labels[-1] if len(labels)>1 else labels[0]),a) if len(labels)>1 else add(e,f'{name} a dévoilé son programme pour {year}, qui comprend {labels[0]}',a)
+                      if len(races)>1:
+                          for race in races:
+                              if race in V174_TOURS:
+                                  # "retour sur le Tour" in the programme is direct confirmation; require the explicit wording.
+                                  if re.search(r'\bretour sur (?:le |la )?'+re.escape(keyteam(race))+r'\b',n):
+                                      er=v174_evt('participation',name,race,year,sex)
+                                      add(er,f'{name} a confirmé sa participation '+('au ' if race!='Vuelta' else 'à la ')+v174_label(race,sex)+f' en {year}',a)
+                  elif e and e['type_evenement']=='cyclisme_parcours':
+                      race=races[0]; phrase=f'Le parcours '+course_de(v174_label(race,sex))+f' {year} a été dévoilé'
+                      # Preserve a specific, explicit complement from the same headline if it is short and factual.
+                      m=re.search(r'\b(?:dévoilé|présenté|officialisé)\s+(avec\s+.{6,130})$',t,re.I)
+                      if m and not re.search(r'[?!«»|]',m[1]):phrase+=', '+m[1].rstrip('.')
+                      add(e,phrase,a)
+                  # Yesterday's results: explicit winner/placing, individual stage when numbered, no recap.
+                  if races and name:
+                      race=races[0]; edition=year or str(yesterday.year); label=v174_label(race,sex)
+                      if edition==str(yesterday.year) and not re.search(r'\b(?:classement general|chez les juniors|espoirs|l an dernier|en 20\d{2})\b',n):
+                          dated=v174_day(t,pub,[yesterday])==yesterday
+                          stage=re.search(r'\b(\d{1,2})(?:e|er|eme) etape\b',n)
+                          valid_stage=stage or not re.search(r'\betape\b',n)
+                          if valid_stage and (dated or (pub.date()==yesterday and not re.search(r'\b\d{1,2}\s+(?:janv\w*|fevr\w*|mars|avril|mai|juin|juillet|aout|sept\w*|oct\w*|nov\w*|dec\w*)\b',n))):
+                              race_key=race+(' étape '+stage[1] if stage else '')
+                              event_label=(f'la {stage[1]}{"re" if stage[1]=="1" else "e"} étape '+course_de(label)) if stage else race_subject(label).replace('Le ','le ',1).replace('La ','la ',1).replace('Les ','les ',1)
+                              action=re.search(r'\b'+re.escape(keyteam(name))+r'\s+(?:a |s est )?(?:remporte|gagne|s impose|impose|l emporte)\b',n)
+                              place=re.search(r'\b'+re.escape(keyteam(name))+r'\s+(?:(?:termine|finit|prend|a termine|a fini)\s+(?:a la |la )?)?(2e|3e|2eme|3eme|deuxieme|troisieme)\b',n)
+                              if action:
+                                  er=v174_evt('resultat',name,race_key,edition,sex,detail='date explicite' if dated else '')
+                                  add(er,f'{name} a remporté {event_label}',a)
+                              elif place:
+                                  rank=2 if place[1].startswith('2') or place[1]=='deuxieme' else 3
+                                  er=v174_evt('podium',name,race_key,edition,sex,detail='date explicite' if dated else '')
+                                  complement=(f'de la {stage[1]}{"re" if stage[1]=="1" else "e"} étape '+course_de(label)) if stage else course_de(label)
+                                  add(er,f'{name} a pris la {rank}e place {complement}',a)
+                      # Keep only concrete, explicitly attributed indirect reactions from the current articles.
+                      if v174_day(t,pub,[yesterday])==yesterday or pub.date()==yesterday:
+                          reaction=re.search(r'('+re.escape(name)+r')\s+(explique|estime|regrette|souligne|rappelle)\s+(que\s+|qu[’\'])([^!?«»|]{12,140})$',t,re.I)
+                          if reaction and 4<=len(reaction[4].split())<=22 and not re.search(r'\b(?:pourrait|aurait|rumeur)\b',keyteam(reaction[4])):
+                              er=v174_evt('reaction',name,race,edition,sex,detail=keyteam(reaction[4]));add(er,reaction[1]+' '+reaction[2]+' '+reaction[3]+reaction[4],a)
+                  if races and re.search(r'\b(?:se deroule|se deroulera|a lieu|aura lieu|se dispute|se disputera|debutera|debute|depart (?:donne|sera donne))\b',n) and not re.search(r'\b(?:parcours|programme tv|annul\w*|report\w*|etape)\b',n):
+                      day=v174_day(t,pub,[today,tomorrow])
+                      if day and (not year or year==str(day.year)):
+                          race=races[0]; label=v174_label(race,sex); k=(race,sex,str(day))
+                          agenda[k]={'phrase':f'{"Aujourd’hui" if day==today else "Demain"}, place à {race_subject(label).replace("Le ","le ",1).replace("La ","la ",1).replace("Les ","les ",1)}.'.replace('à le ','au ').replace('à les ','aux '),'date':str(day),'titre':t,'source':a.get('lien','')}
+                  # A dated explicit UCI ranking update, distinct from a race result or a vague season summary.
+                  if name and re.search(r'\bclassement (?:mondial )?uci\b',n) and not re.search(r'\b(?:objectif|vise|pourrait|ancien|fin de saison)\b',n):
+                      m=re.search(r'\b(?:est|occupe|prend|remonte a|grimpe a|recule a)\s+(?:la )?(\d{1,3})(?:e|er|eme)\s*(?:place|rang)?\b',n)
+                      if m or re.search(r'\b(?:prend|occupe|conserve|est en|reste en) (?:la )?tete du classement (?:mondial )?uci\b',n):
+                          rank=int(m[1]) if m else 1
+                          if rank>0:
+                              er=v174_evt('classement',name,'UCI',str(today.year),sex,detail=str(rank));add(er,f'{name} occupe la {rank}e place du classement UCI' if rank>1 else f'{name} est en tête du classement UCI',a)
+              out=[]; protected_titles=set(); confirmed=set()
+              for k,rows in sorted(groups.items(),key=lambda kv:(0 if kv[0].startswith('cyclisme_participation') else 1 if kv[0].startswith('cyclisme_programme') else 2,kv[0])):
+                  e,phrase,a=max(rows,key=lambda x:len(x[1])); sources=list(dict.fromkeys(x[2]['media'] for x in rows))
+                  if e['type_evenement'] in ('cyclisme_resultat','cyclisme_podium') and not any(x[0]['detail_v174']=='date explicite' for x in rows) and len(sources)<2:continue
+                  objective_source=None
+                  if e['type_evenement']=='cyclisme_participation':
+                      name=e['sujet']; race=e['cle'].split('|')[2]; yr=e['echeance']
+                      for b in articles:
+                          tx=v17_title(b); nb=keyteam(tx)
+                          if trusted(b) and keyteam(v174_name(tx))==name and v174_year(tx)==yr and race in {keyteam(r) for r in v174_races(tx)} and re.search(r'\b(?:vise|objectif|ambition|espere|veut)\b.{0,50}\bpodium\b',nb) and not re.search(V174_BAD,nb):
+                              e=dict(e,detail_v174='podium');objective_source=b;protected_titles.add(keyteam(tx));break
+                      confirmed.add((name,race,yr))
+                  if e['type_evenement']=='cyclisme_programme':
+                      # Mention only the other programme races if participation has already been covered.
+                      names=[r for r in e['detail_v174'].split(';') if (e['sujet'],keyteam(r),e['echeance']) not in confirmed]
+                      if not names:continue
+                      if len(names)!=len(e['detail_v174'].split(';')):
+                          e=dict(e,detail_v174=';'.join(names));labels=[race_subject(v174_label(r,e['cle'].split('|')[-1])).replace('Le ','le ',1).replace('La ','la ',1).replace('Les ','les ',1) for r in names]
+                          phrase=f'Le programme de {v174_name(v17_title(a))} prévoit aussi '+(' et '.join(labels) if len(labels)<=2 else ', '.join(labels[:-1])+' et '+labels[-1])
+                  phrase=phrase.rstrip('.')+', selon '+' et '.join(list(dict.fromkeys(sources))[:2])+'.'
+                  if objective_source:phrase+=' Son objectif est de monter sur le podium, indique '+objective_source['media']+'.'
+                  V17_EVENT_INDEX[phrase]=e
+                  protected_titles.update(keyteam(v17_title(x[2])) for x in rows)
+                  if deja_diffuse(phrase,historique,data['date']):V174_DIAG['doublons'].append({'phrase':phrase,'evenement':e});continue
+                  out.append(phrase);V174_DIAG['faits_proteges'].append({'phrase':phrase,'evenement':e,'preuves':[{'titre':v17_title(x[2]),'media':x[2]['media'],'lien':x[2].get('lien','')} for x in rows]+([{'titre':v17_title(objective_source),'media':objective_source['media'],'lien':objective_source.get('lien','')}] if objective_source else [])})
+              # Keep independent model-rewritable news; remove only titles already handled by structured facts.
+              data['titres_recents']=[a for a in data['titres_recents'] if keyteam(v17_title(a)) not in protected_titles]
+              V174_DIAG['agenda']=list(agenda.values())
+              V174_DIAG['candidats']=len(articles)
+              return out, [x['phrase'] for x in sorted(agenda.values(),key=lambda z:z['date'])]
+
+
           if __name__=='__main__':
               from google import genai
               raw=json.loads(Path('donnees-france.json').read_text(encoding='utf-8'))
+              raw=v174_reclasser(raw)
               data=filtrer_euroligue(compact(raw))
               data['titres_recents']=[a for a in data['titres_recents'] if v16_winter_allowed(a['theme'],a['titre'])]
               scores_hockey,agenda_hockey,diag_hockey=hockey_france_matchs(raw)
@@ -4945,6 +5254,8 @@ jobs:
               v172_msb_competition(raw,data)
               V173_DIAG.clear()
               v173_fresh_agenda(raw,data)
+              data['prochains_matchs_clubs'],duplicates_v174=v13_agenda(data['prochains_matchs_clubs'])
+              V174_DIAG['doublons_agenda']=duplicates_v174
               data['reactions_favoris']=reactions_after_match(raw,datetime.fromisoformat(data['date_resultats']).date(),data['scores_clubs_identifies'])
               complements,preuves_complements=complements_verifies(raw,data)
               for reaction in data['reactions_favoris']:
@@ -4974,6 +5285,9 @@ jobs:
               print('Historique restaure :',len(historique),'entrees (30 jours)',flush=True)
               v173_add_priority(raw,data,historique)
               v17_prepare(raw,data,historique)
+              cycling_facts_v174,cycling_agenda_v174=v174_protected(raw,data,historique)
+              if cycling_facts_v174:complements.setdefault('cyclisme|Cyclisme sur route',[])[:0]=cycling_facts_v174
+              data['diagnostic_v17']['v174']=V174_DIAG
               for key,phrases in v173_verified_facts(raw,data,historique).items():
                   complements.setdefault(key,[])[:0]=phrases
               agenda_ibu_v173=v173_biathlon_agenda(raw,data)
@@ -4996,6 +5310,10 @@ jobs:
               for fight in list(radio_data.get('agenda_mma',[])):
                   if fight['date']>str(datetime.fromisoformat(data['date']).date()+timedelta(days=1)) and any(norm(fight['combattant']) in norm(r['texte']) and norm(fight['adversaire']) in norm(r['texte']) and fight['date'] in r['texte'] for r in historique): radio_data['agenda_mma'].remove(fight)
               sections=sections_fr(radio_data)
+              if cycling_agenda_v174:
+                  key='cyclisme|Cyclisme sur route'
+                  if key not in sections: sections[key]={'scores':[],'classements':[],'agenda':[],'actualites':[],'scores_radio':'','favoris_radio':'','transition':'Cyclisme sur route','date_diffusion':data['date'],'date_resultats':data['date_resultats']}
+                  sections[key]['favoris_radio']+=' '+' '.join(cycling_agenda_v174)
               if agenda_ibu_v173:
                   key='hiver|Biathlon'
                   if key not in sections: sections[key]={'scores':[],'classements':[],'agenda':[],'actualites':[],'scores_radio':'','favoris_radio':'','transition':'Biathlon','date_diffusion':data['date'],'date_resultats':data['date_resultats']}
@@ -5034,8 +5352,11 @@ jobs:
               complements=v17_filter_final(complements)
               texte,audit,phrases_diffusees=assembler_v13(sections,commentaires,complements,consequences,intro,data,historique)
               texte=re.sub(r'\bFV Paris\b','les Français Volants de Paris',texte,flags=re.I)
-              data['diagnostic_v17']['revision']='17.3'
-              data['diagnostic_v17']['controle_final']={'phrases_verifiees':len(phrases_diffusees),'transferts_diffuses':[{'phrase':p,'evenement':V17_EVENT_INDEX[p]} for p in phrases_diffusees if p in V17_EVENT_INDEX],'resultats_coupe_officiels':len(data['diagnostic_v15']['coupe_hockey'].get('preuves_v17',[]))}
+              data['diagnostic_v17']['revision']='17.4'
+              V174_DIAG['diffuses']=[p for p in cycling_facts_v174 if p in phrases_diffusees]
+              V174_DIAG['non_diffuses']=[p for p in cycling_facts_v174 if p not in phrases_diffusees]
+              if V174_DIAG['non_diffuses']:raise RuntimeError('Actualités cyclistes vérifiées absentes du journal : '+str(V174_DIAG['non_diffuses']))
+              data['diagnostic_v17']['controle_final']={'phrases_verifiees':len(phrases_diffusees),'transferts_diffuses':[{'phrase':p,'evenement':V17_EVENT_INDEX[p]} for p in phrases_diffusees if p in V17_EVENT_INDEX and V17_EVENT_INDEX[p].get('type_evenement')=='transfert'],'resultats_coupe_officiels':len(data['diagnostic_v15']['coupe_hockey'].get('preuves_v17',[]))}
               v16_check_cup(texte,audit,fixtures_v16,data,sections)
               scores_sections=[x for sec in sections.values() for x in sec['scores']]
               omitted=[x for x in data['scores_clubs_identifies'] if x not in scores_sections]
@@ -5044,7 +5365,7 @@ jobs:
               data['diagnostic_v15']['controle_final']={'scores_verifies':len(scores_sections),'favoris_non_resolus':data['diagnostic_v14']['favoris_non_resolus'],'poules_non_couvertes':{c:x['poules_attendues']-x['poules_verifiees'] for c,x in data['diagnostic_v15']['poules'].items()},'coupe_hockey':data['diagnostic_v15']['coupe_hockey'],'transitions':list(dict.fromkeys(k.split('|')[0] for k in audit)),'statut':'partielle' if data['diagnostic_v14']['favoris_non_resolus'] or (data['diagnostic_v15']['coupe_hockey']['statut']=='à vérifier') or any(x['poules_verifiees']<x['poules_attendues'] for x in data['diagnostic_v15']['poules'].values()) else 'scores et poules identifiés couverts'}
               if re.search(r'Le résultat de .{1,100} reste à confirmer',texte,re.I): raise RuntimeError('Un résultat non vérifié ne doit pas être diffusé.')
               data['diagnostic_v14']['couverture_finale']={'scores_source':len(data['scores_clubs_identifies']),'scores_controles':len(scores_sections),'scores_absents':omitted,'favoris_non_resolus':data['diagnostic_v14']['favoris_non_resolus'],'statut_couverture':'partielle' if data['diagnostic_v14']['favoris_non_resolus'] else 'tous les matchs prioritaires identifiés sont couverts'}
-              mode+="-chronique-v17.3"
+              mode+="-chronique-v17.4"
               data["diagnostic_v13"]["mots_journal"]=len(texte.split())
               Path("donnees-compactes-france.json").write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf-8")
               # Only actual on-air phrases, including protected source-based statements, enter the event memory.
@@ -5099,7 +5420,7 @@ jobs:
           python - <<'PY'
           import os, json
           from pathlib import Path
-          identite = {'version_programme': 'France V17', 'depot': os.environ['GITHUB_REPOSITORY'], 'commit': os.environ['GITHUB_SHA'], 'run_id': os.environ['GITHUB_RUN_ID'], 'publication_autorisee': os.environ.get('PUBLICATION_AUTORISEE') == 'true'}
+          identite = {'version_programme': 'France V17', 'revision_programme': '17.4', 'depot': os.environ['GITHUB_REPOSITORY'], 'commit': os.environ['GITHUB_SHA'], 'run_id': os.environ['GITHUB_RUN_ID'], 'publication_autorisee': os.environ.get('PUBLICATION_AUTORISEE') == 'true'}
           for nom in ('controle-editorial-france.json', 'diagnostic-sources-sportives.json', 'donnees-compactes-france.json'):
               p = Path(nom)
               d = json.loads(p.read_text(encoding='utf-8'))
