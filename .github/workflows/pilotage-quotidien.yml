@@ -5,9 +5,23 @@ on:
   schedule:
     - cron: '30 6 * * *'
       timezone: 'Europe/Paris'
+    - cron: '42 6 * * *'
+      timezone: 'Europe/Paris'
+    - cron: '54 6 * * *'
+      timezone: 'Europe/Paris'
     - cron: '7 7 * * *'
       timezone: 'Europe/Paris'
     - cron: '37 7 * * *'
+      timezone: 'Europe/Paris'
+    - cron: '17 8 * * *'
+      timezone: 'Europe/Paris'
+    - cron: '17 9 * * *'
+      timezone: 'Europe/Paris'
+    - cron: '17 10 * * *'
+      timezone: 'Europe/Paris'
+    - cron: '17 11 * * *'
+      timezone: 'Europe/Paris'
+    - cron: '17 12 * * *'
       timezone: 'Europe/Paris'
 
 permissions:
@@ -21,7 +35,7 @@ concurrency:
 jobs:
   verifier:
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 8
     steps:
       - name: Verifier le podcast du jour et relancer si necessaire
         env:
@@ -30,91 +44,191 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           python3 <<'PY'
-          import os, json, subprocess, time
+          import os
+          import json
+          import subprocess
+          import time
           from datetime import datetime, time as walltime
           from zoneinfo import ZoneInfo
-          from urllib.request import urlopen
+          from urllib.request import Request, urlopen
           import xml.etree.ElementTree as ET
 
-          paris = ZoneInfo('Europe/Paris')
-          now = datetime.now(paris)
-          day = now.date().isoformat()
-          print('Date et heure de Paris :', now.isoformat(), flush=True)
-          if now.time() < walltime(6,30):
-              print('Avant 06:30 Paris : aucune génération ni publication.',flush=True)
-              raise SystemExit(0)
-          repo = os.environ['REPO']
-          if repo!='guillaumesimorre09-jpg/reveil-sports-france': raise SystemExit('Mauvais dépôt')
-          owner, name = repo.split('/')
-          url = f'https://{owner.lower()}.github.io/{name}/feed.xml'
-          gen_workflow = 'test-podcast-france-v2.yml'
-          pub_workflow = 'publication-podcast.yml'
+          PARIS = ZoneInfo('Europe/Paris')
+          EXPECTED_REPO = 'guillaumesimorre09-jpg/reveil-sports-france'
+          GEN = 'test-podcast-france-v2.yml'
+          PUB = 'publication-podcast.yml'
+          MAX_GENERATIONS = 3
+          MAX_PUBLICATION_RETRIES = 3
+          AUTO_PUBLISH_GRACE = 180
+          PAGES_PROPAGATION_GRACE = 480
+          RETRY_GRACE = 120
 
-          def published():
+          def stamp(value):
+              return datetime.fromisoformat(value.replace('Z', '+00:00')).astimezone(PARIS)
+
+          def recent(row, now, seconds):
+              return (now - stamp(row.get('updatedAt') or row['createdAt'])).total_seconds() < seconds
+
+          def publish_run_official(row):
+              # Manual retries are official; for automatic runs, the new run-name explicitly
+              # identifies whether the source was a public diffusion or a private test.
+              return row.get('event') == 'workflow_dispatch' or row.get('displayTitle', '').startswith(
+                  'France publication — France diffusion — ')
+
+          def decision(now, feed_state, generation, publication, archived=None):
+              """Pure decision: never generate again when an official successful run exists."""
+              if now.time() < walltime(6,30):
+                  return 'early', 'Avant 06 h 30 : aucune génération ni publication.'
+              if feed_state is True:
+                  return 'published', 'Épisode du jour présent dans le flux public : aucune relance.'
+              if any(r['status'] != 'completed' for r in generation):
+                  return 'wait', 'Génération officielle déjà en cours ou en attente.'
+              if any(r['status'] != 'completed' for r in publication):
+                  return 'wait', 'Publication déjà en cours ou en attente.'
+              successful = [r for r in generation if r['conclusion'] == 'success']
+              valid_pub = [r for r in publication if publish_run_official(r)]
+              if successful:
+                  if any(recent(r, now, AUTO_PUBLISH_GRACE) for r in successful):
+                      return 'wait', 'Audio prêt : délai laissé à la publication automatique.'
+                  completed_pub = [r for r in valid_pub if r['conclusion'] == 'success']
+                  if completed_pub and feed_state is None:
+                      return 'wait', 'Publication réussie signalée par GitHub ; flux momentanément non vérifiable.'
+                  if any(recent(r, now, PAGES_PROPAGATION_GRACE) for r in completed_pub):
+                      return 'wait', 'Publication réussie : délai laissé à GitHub Pages et à son cache.'
+                  if any(recent(r, now, RETRY_GRACE) for r in valid_pub):
+                      return 'wait', 'Dernière tentative de publication trop récente.'
+                  if sum(r.get('event') == 'workflow_dispatch' for r in valid_pub) >= MAX_PUBLICATION_RETRIES:
+                      return 'blocked', 'Limite de trois rattrapages de publication atteinte ; vérifier les journaux.'
+                  return 'publish', 'Audio officiel déjà réussi : publication seule, sans nouvel appel Gemini.'
+              # If the runner list is empty or failed, check the committed site as well.
+              if archived is None:
+                  return 'check_archive', 'Vérification de la présence éventuelle de l’épisode dans le dépôt.'
+              if archived is True:
+                  return 'blocked', 'Épisode déjà présent dans le dépôt, sans génération officielle exploitable : aucune régénération automatique.'
+              if len(generation) >= MAX_GENERATIONS:
+                  return 'blocked', 'Limite de trois tentatives officielles de génération atteinte.'
+              if any(recent(r, now, RETRY_GRACE) for r in generation):
+                  return 'wait', 'Dernière tentative de génération trop récente.'
+              return 'generate', 'Aucun épisode archivé ni audio officiel réussi : génération autorisée.'
+
+          def check_feed(url, day):
+              # Force une revalidation pour éviter de confondre un RSS en cache avec un échec.
               try:
-                  with urlopen(url, timeout=15) as response:
+                  req = Request(url + '?controle=' + str(int(time.time())),
+                                headers={'Cache-Control':'no-cache', 'Pragma':'no-cache',
+                                         'User-Agent':'ReveilSportsFrance-Pilotage/2'})
+                  with urlopen(req, timeout=15) as response:
                       feed = ET.fromstring(response.read())
-                  return any(item.findtext('guid') == 'reveil-sports-france-'+day
-                             and item.find('enclosure') is not None
-                             for item in feed.findall('./channel/item'))
-              except (OSError, ET.ParseError) as e:
-                  print('Flux non verifiable :', type(e).__name__, flush=True)
+                  channel = feed.find('channel')
+                  if channel is None:
+                      raise ValueError('Flux RSS invalide')
+                  for item in channel.findall('item'):
+                      if item.findtext('guid') != 'reveil-sports-france-' + day:
+                          continue
+                      enclosure = item.find('enclosure')
+                      if enclosure is not None and enclosure.get('url') == url.rsplit('/',1)[0]+'/episodes/'+day+'.mp3' and enclosure.get('length','').isdigit() and int(enclosure.get('length','0'))>0:
+                          return True
+                      return None  # today's item exists, but its metadata cannot be verified
                   return False
+              except (OSError, ET.ParseError, ValueError) as e:
+                  print('Flux non vérifiable :', type(e).__name__, flush=True)
+                  return None
 
-          def runs(workflow):
-              data = subprocess.check_output(['gh','run','list','--repo',repo,'--workflow',workflow,'--branch','main','--limit','50','--json','databaseId,status,conclusion,createdAt,displayTitle'], text=True)
-              return [r for r in json.loads(data) if datetime.fromisoformat(r['createdAt'].replace('Z','+00:00')).astimezone(paris).date().isoformat() == day and (workflow != gen_workflow or (r['displayTitle'].startswith('France diffusion — ') and datetime.fromisoformat(r['createdAt'].replace('Z','+00:00')).astimezone(paris).time() >= walltime(6,30)))]
+          def list_runs(repo, workflow, day):
+              command = ['gh','run','list','--repo',repo,'--workflow',workflow,'--branch','main',
+                         '--created',day,'--limit','100',
+                         '--json','databaseId,status,conclusion,createdAt,updatedAt,displayTitle,event']
+              rows = json.loads(subprocess.check_output(command,text=True,timeout=45))
+              if len(rows) >= 100:
+                  # A truncated result cannot prove that today's audio does not exist.
+                  raise RuntimeError('Historique du jour potentiellement tronqué')
+              return [r for r in rows if stamp(r['createdAt']).date().isoformat()==day
+                      and (workflow != GEN or (r['displayTitle'].startswith('France diffusion — ')
+                           and stamp(r['createdAt']).time()>=walltime(6,30)))]
 
-          def dispatch(workflow):
-              cmd=['gh','workflow','run',workflow,'--repo',repo,'--ref','main']
-              if workflow==gen_workflow: cmd+=['-f','publier=true']
-              subprocess.run(cmd,check=True)
+          def archived_episode(repo, day):
+              # The published site is committed to this directory before deployment.
+              # An unexpected API error stops the control instead of risking a duplicate.
+              endpoint = 'repos/'+repo+'/contents/podcast-public/episodes?ref=main'
+              response = subprocess.run(['gh','api','--method','GET',endpoint],
+                                        text=True,capture_output=True,timeout=45)
+              if response.returncode:
+                  # 404 on an otherwise existing repository can mean the directory has not
+                  # yet been initialized, but do not assume that when access is uncertain.
+                  raise RuntimeError('Impossible de vérifier les épisodes archivés dans le dépôt : '+response.stderr[:300])
+              entries = json.loads(response.stdout)
+              if not isinstance(entries,list):
+                  raise RuntimeError('Liste des épisodes du dépôt invalide')
+              names = {x.get('name') for x in entries}
+              return day+'.mp3' in names or day+'.json' in names
 
-          def decision(generation, publication):
-              if any(r['status'] != 'completed' for r in generation+publication):
-                  return 'wait'
-              if any(r['conclusion'] == 'success' for r in generation):
-                  return 'publish'
-              return 'generate'
+          def log_summary(now, result, detail, generation=None, publication=None):
+              lines = ['## Pilotage quotidien Sports France',
+                       '- Heure de Paris : '+now.isoformat(timespec='seconds'),
+                       '- État : '+result,
+                       '- '+detail]
+              if generation is not None:
+                  lines.append('- Générations officielles détectées : '+str(len(generation)))
+              if publication is not None:
+                  lines.append('- Exécutions de publication détectées : '+str(len(publication)))
+              message = '\n'.join(lines)
+              print(message,flush=True)
+              summary=os.environ.get('GITHUB_STEP_SUMMARY')
+              if summary:
+                  with open(summary,'a',encoding='utf-8') as f:f.write(message+'\n')
 
-          # Le test du flux precede toute demande de generation.
-          # Une seule tentative de generation et de publication par pilotage.
-          # On laisse le declenchement workflow_run agir avant une relance explicite.
-          generated = False
-          republished = False
-          grace_until = 0
-          deadline = time.monotonic() + 46*60
-          while time.monotonic() < deadline and datetime.now(paris).date().isoformat()==day:
-              if published():
-                  print('Episode du jour deja publie : aucun nouvel appel Gemini.', flush=True)
-                  break
-              generation = runs(gen_workflow)
-              publication = runs(pub_workflow)
-              action = decision(generation, publication)
-              if action == 'wait':
-                  if any(r['status'] != 'completed' for r in generation):
-                      grace_until = time.monotonic() + 90
-              elif action == 'publish':
-                  if time.monotonic() >= grace_until:
-                      if republished:
-                          print('Publication non visible apres relance : prochain horaire de secours.', flush=True)
-                          raise SystemExit(1)
-                      print('Audio deja genere : lancement de la publication uniquement.', flush=True)
-                      dispatch(pub_workflow)
-                      republished = True
-                      grace_until = time.monotonic() + 120
-              elif action == 'generate':
-                  if generated:
-                      if time.monotonic() >= grace_until:
-                          print('Generation non reussie : prochain horaire de secours.', flush=True)
-                          raise SystemExit(1)
+          def main():
+              now=datetime.now(PARIS)
+              repo=os.environ['REPO']
+              if repo!=EXPECTED_REPO:raise RuntimeError('Mauvais dépôt')
+              if now.time()<walltime(6,30):
+                  log_summary(now,'hors fenêtre','Aucune action avant 06 h 30 Paris.')
+                  return
+              day=now.date().isoformat()
+              owner,name=repo.split('/')
+              url=f'https://{owner.lower()}.github.io/{name}/feed.xml'
+              feed_state=check_feed(url,day)
+              if feed_state is True:
+                  log_summary(now,'publié','Épisode du jour confirmé dans le flux public.')
+                  return
+              try:
+                  generation=list_runs(repo,GEN,day)
+                  publication=list_runs(repo,PUB,day)
+                  action,detail=decision(datetime.now(PARIS),feed_state,generation,publication)
+                  if action=='check_archive':
+                      archived=archived_episode(repo,day)
+                      action,detail=decision(datetime.now(PARIS),feed_state,generation,publication,archived)
+                  if datetime.now(PARIS).date().isoformat()!=day:
+                      log_summary(now,'jour changé','Contrôle interrompu pour éviter un épisode daté de la veille.')
+                      return
+                  if action in ('generate','publish'):
+                      # Second check before dispatch; no blind retry on an ambiguous API error.
+                      feed_state=check_feed(url,day)
+                      if feed_state is True:
+                          log_summary(now,'publié','Épisode devenu visible avant la relance.')
+                          return
+                      # Re-read official runs immediately before mutating workflow state.
+                      latest_gen=list_runs(repo,GEN,day)
+                      latest_pub=list_runs(repo,PUB,day)
+                      archived=archived_episode(repo,day) if action=='generate' else None
+                      new_action,new_detail=decision(datetime.now(PARIS),feed_state,latest_gen,latest_pub,archived)
+                      if datetime.now(PARIS).date().isoformat()!=day:
+                          log_summary(now,'jour changé','Contrôle interrompu avant le déclenchement.')
+                          return
+                      if new_action!=action:
+                          log_summary(now,new_action,new_detail,latest_gen,latest_pub)
+                          return
+                      workflow=GEN if action=='generate' else PUB
+                      cmd=['gh','workflow','run',workflow,'--repo',repo,'--ref','main']
+                      if action=='generate':cmd+=['-f','publier=true']
+                      subprocess.run(cmd,check=True,timeout=45)
+                      log_summary(now,'déclenché',detail+' Le prochain contrôle vérifiera le résultat, sans attente prolongée.',latest_gen,latest_pub)
                   else:
-                      print('Aucun audio reussi aujourd hui : lancement de la generation.', flush=True)
-                      dispatch(gen_workflow)
-                      generated = True
-                      grace_until = time.monotonic() + 90
-              time.sleep(30)
-          else:
-              print('Episode non visible avant la fin du controle.', flush=True)
-              raise SystemExit(1)
+                      log_summary(now,action,detail,generation,publication)
+                      if action=='blocked':raise SystemExit(1)
+              except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
+                  log_summary(now,'contrôle non terminé',str(exc)+' ; pas de seconde relance aveugle.')
+                  raise SystemExit(1)
+          if __name__=='__main__':
+              main()
           PY
