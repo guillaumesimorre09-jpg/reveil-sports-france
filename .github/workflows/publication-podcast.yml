@@ -1,4 +1,5 @@
 name: Publication Le Reveil Sports France
+run-name: "${{ github.event_name == 'workflow_dispatch' && 'France publication — rattrapage' || format('France publication — {0}', github.event.workflow_run.display_title) }}"
 
 on:
   workflow_dispatch:
@@ -157,7 +158,7 @@ jobs:
           fi
 
       - name: Preparer la publication Pages
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: podcast-public
 
@@ -173,4 +174,4 @@ jobs:
     steps:
       - name: Publier sur GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
