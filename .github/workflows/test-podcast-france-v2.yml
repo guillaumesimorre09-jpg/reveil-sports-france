@@ -32,7 +32,7 @@ jobs:
         env:
           DEPOT_ATTENDU: guillaumesimorre09-jpg/reveil-sports-france
         run: |
-          echo "France V17.9 | dépôt=$GITHUB_REPOSITORY | commit=$GITHUB_SHA | run=$GITHUB_RUN_ID"
+          echo "France V17.10 | dépôt=$GITHUB_REPOSITORY | commit=$GITHUB_SHA | run=$GITHUB_RUN_ID"
           if [ "$GITHUB_REPOSITORY" != "$DEPOT_ATTENDU" ]; then
             echo "::error::Ce programme France ne doit pas être exécuté dans un autre dépôt."
             exit 1
@@ -1242,7 +1242,7 @@ jobs:
           mma=collect_mma()
           mma['secours']=mma_secours()
           pfl=collect_mma('pfl',7)
-          report = [f'TEST COLLECTE FRANCE V17.9 - {now:%d/%m/%Y %H:%M}', 'Un contenu accessible ne garantit pas des scores complets ou a jour.', '', 'PAGES DE RESULTATS ET CLUBS']
+          report = [f'TEST COLLECTE FRANCE V17.10 - {now:%d/%m/%Y %H:%M}', 'Un contenu accessible ne garantit pas des scores complets ou a jour.', '', 'PAGES DE RESULTATS ET CLUBS']
           for p in pages:
               report.append(f"{p['source']} : {p['status']} | {p.get('caracteres',0)} caracteres | {p.get('indices_scores',0)} indices de scores | {p.get('indices_dates',0)} indices de dates")
               if p.get('erreur'): report.append('  '+p['erreur'])
@@ -1285,7 +1285,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           HOCKEY_TV_DIAGNOSTIC_AUTORISE: ${{ vars.HOCKEY_TV_DIAGNOSTIC_AUTORISE }}
         run: |
-          # Code Python V17.9 original, compressé sans perte pour la limite GitHub de 500 Ko.
+          # Code Python V17.10 original, compressé sans perte pour la limite GitHub de 500 Ko.
           set -e
           set -o pipefail
           script=$(mktemp ./france-redaction.XXXXXXXX)
@@ -2763,44 +2763,44 @@ jobs:
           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
-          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
+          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
           FRANCE_PY_GZIP
-          printf '%s  %s\n' "91f5a9fd2a2ce5ef9b60ebd410397a7e98441ccf8092ee077f38235722689e02" "$script" | sha256sum --check --status
+          printf '%s  %s\n' "366ecb96b725096d2ec4f6497016389fe3ceb169900ac442210a6d425ff80878" "$script" | sha256sum --check --status
           python < "$script"
 
       - name: Identifier les fichiers France V17
@@ -2809,7 +2809,7 @@ jobs:
           python - <<'PY'
           import os, json
           from pathlib import Path
-          identite = {'version_programme': 'France V17', 'revision_programme': '17.9', 'depot': os.environ['GITHUB_REPOSITORY'], 'commit': os.environ['GITHUB_SHA'], 'run_id': os.environ['GITHUB_RUN_ID'], 'publication_autorisee': os.environ.get('PUBLICATION_AUTORISEE') == 'true'}
+          identite = {'version_programme': 'France V17', 'revision_programme': '17.10', 'depot': os.environ['GITHUB_REPOSITORY'], 'commit': os.environ['GITHUB_SHA'], 'run_id': os.environ['GITHUB_RUN_ID'], 'publication_autorisee': os.environ.get('PUBLICATION_AUTORISEE') == 'true'}
           for nom in ('controle-editorial-france.json', 'diagnostic-sources-sportives.json', 'donnees-compactes-france.json'):
               p = Path(nom)
               d = json.loads(p.read_text(encoding='utf-8'))
@@ -2848,3 +2848,27 @@ jobs:
             diagnostic-sources-sportives.json
             chronometrage-france.txt
           retention-days: 7
+
+  transmettre-publication:
+    name: Transmettre l'audio officiel à la publication
+    needs: podcast-france
+    if: ${{ success() && inputs.publier && github.ref == 'refs/heads/main' && github.repository == 'guillaumesimorre09-jpg/reveil-sports-france' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    # Une panne de transmission ne doit jamais invalider le MP3 déjà archivé.
+    continue-on-error: true
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Demander la publication de cet artefact précis
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if timeout 45s gh workflow run publication-podcast.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID" -f origine=directe; then
+            echo "Transmission demandée pour la génération $GITHUB_RUN_ID. La publication vérifiera sa réussite finale." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::Transmission non confirmée. L'audio officiel reste disponible ; le pilotage vérifiera le flux et fera le rattrapage si nécessaire."
+            echo "Transmission non confirmée ; rattrapage par le pilotage." >> "$GITHUB_STEP_SUMMARY"
+          fi
