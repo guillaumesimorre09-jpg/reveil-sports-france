@@ -1,12 +1,23 @@
 name: Publication Le Reveil Sports France
-run-name: "${{ github.event_name == 'workflow_dispatch' && 'France publication — rattrapage' || format('France publication — {0}', github.event.workflow_run.display_title) }}"
+run-name: "France publication — ${{ inputs.origine }} — ${{ inputs.source_run_id || 'auto' }}"
 
+# V17.10 : déclenchement explicite, et rattrapage manuel ou par le pilotage.
+# Pas de workflow_run parallèle : évite une double publication pour une même diffusion.
 on:
   workflow_dispatch:
-  workflow_run:
-    workflows: ["Test podcast France V2"]
-    types: [completed]
-    branches: [main]
+    inputs:
+      source_run_id:
+        description: "Identifiant de génération officielle (vide : dernière réussite officielle du jour)"
+        required: false
+        default: ''
+        type: string
+      origine:
+        description: "Origine de la demande"
+        type: choice
+        options:
+          - rattrapage
+          - directe
+        default: rattrapage
 
 concurrency:
   group: publication-reveil-sports-france
@@ -14,8 +25,11 @@ concurrency:
 
 jobs:
   preparer:
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && startsWith(github.event.workflow_run.display_title, 'France diffusion — '))
+    outputs:
+      episode_day: ${{ steps.episode.outputs.day }}
+    if: ${{ github.ref == 'refs/heads/main' && github.repository == 'guillaumesimorre09-jpg/reveil-sports-france' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     permissions:
       actions: read
       contents: write
@@ -28,20 +42,71 @@ jobs:
       - name: Recuperer le MP3 France deja genere
         env:
           GH_TOKEN: ${{ github.token }}
-          SOURCE_RUN: ${{ github.event.workflow_run.id }}
+          SOURCE_RUN: ${{ inputs.source_run_id }}
         run: |
-          set -euo pipefail
-          RUN_ID="$SOURCE_RUN"
-          if [ -z "$RUN_ID" ]; then
-            RUN_ID=$(gh run list --workflow test-podcast-france-v2.yml --branch main --status success --limit 50 --json databaseId,displayTitle,createdAt | python3 -c 'import sys,json; from datetime import datetime,time; from zoneinfo import ZoneInfo; p=ZoneInfo("Europe/Paris"); n=datetime.now(p); rows=json.load(sys.stdin); print(next((r["databaseId"] for r in rows if r["displayTitle"].startswith("France diffusion — ") and (d:=datetime.fromisoformat(r["createdAt"].replace("Z","+00:00")).astimezone(p)).date()==n.date() and d.time()>=time(6,30)),""))')
-          fi
-          test -n "$RUN_ID" || { echo 'Aucun test France reussi trouve'; exit 1; }
-          mkdir -p "$RUNNER_TEMP/podcast-france"
-          gh run download "$RUN_ID" --name Podcast-France-V2 --dir "$RUNNER_TEMP/podcast-france"
-          test -s "$RUNNER_TEMP/podcast-france/episode.mp3"
-          gh run view "$RUN_ID" --json conclusion,headBranch,displayTitle,createdAt > "$RUNNER_TEMP/podcast-france/run.json"
-          echo "$RUN_ID" > "$RUNNER_TEMP/podcast-france/run-id.txt"
-          gh run view "$RUN_ID" --json createdAt --jq '.createdAt' > "$RUNNER_TEMP/podcast-france/date.txt"
+          python3 <<'PY'
+          import os, json, re, subprocess, time
+          from pathlib import Path
+          from datetime import datetime, time as walltime
+          from zoneinfo import ZoneInfo
+          PARIS=ZoneInfo('Europe/Paris')
+          EXPECTED='guillaumesimorre09-jpg/reveil-sports-france'
+          WORKFLOW='.github/workflows/test-podcast-france-v2.yml'
+          def stamp(value):
+              return datetime.fromisoformat(value.replace('Z','+00:00')).astimezone(PARIS)
+          def eligible(run,run_id,now):
+              return (str(run.get('id'))==run_id
+                  and (run.get('repository') or {}).get('full_name')==EXPECTED
+                  and (run.get('head_repository') or {}).get('full_name')==EXPECTED
+                  and run.get('path','').split('@',1)[0]==WORKFLOW
+                  and run.get('head_branch')=='main'
+                  and run.get('event')=='workflow_dispatch'
+                  and run.get('display_title')=='France diffusion — '+run_id
+                  and stamp(run['created_at']).date()==now.date()
+                  and walltime(6,30)<=stamp(run['created_at']).time()
+                  and stamp(run['created_at'])<=now)
+          def main():
+              repo=os.environ['GITHUB_REPOSITORY']
+              if repo!=EXPECTED or os.environ['GITHUB_REF']!='refs/heads/main':
+                  raise ValueError('Dépôt ou branche incorrecte')
+              now=datetime.now(PARIS)
+              if now.time()<walltime(6,30):raise ValueError('Avant la fenêtre officielle')
+              day=now.date()
+              run_id=os.environ.get('SOURCE_RUN','').strip()
+              if not run_id:
+                  raw=subprocess.check_output(['gh','run','list','--repo',repo,'--workflow','test-podcast-france-v2.yml','--branch','main','--status','success','--limit','50','--json','databaseId,displayTitle,createdAt'],text=True,timeout=40)
+                  rows=[r for r in json.loads(raw) if r['displayTitle']=='France diffusion — '+str(r['databaseId']) and stamp(r['createdAt']).date()==day and walltime(6,30)<=stamp(r['createdAt']).time() and stamp(r['createdAt'])<=now]
+                  if not rows:raise RuntimeError('Aucune génération officielle réussie du jour')
+                  run_id=str(max(rows,key=lambda r:stamp(r['createdAt']))['databaseId'])
+              if not re.fullmatch(r'[1-9][0-9]{0,20}',run_id):raise ValueError('Identifiant de génération invalide')
+              # La demande directe est déposée AVANT la fin du job transmetteur.
+              # Le destinataire attend la conclusion réelle du workflow, sans relancer Gemini.
+              deadline=time.monotonic()+180
+              while True:
+                  run=json.loads(subprocess.check_output(['gh','api','--method','GET','repos/'+repo+'/actions/runs/'+run_id],text=True,timeout=30))
+                  now=datetime.now(PARIS)
+                  if now.date()!=day or not eligible(run,run_id,now):
+                      raise ValueError('Source privée, autre workflow, autre jour ou autre branche')
+                  if run.get('status')=='completed':
+                      if run.get('conclusion')!='success':raise RuntimeError('La génération officielle n’a pas réussi')
+                      break
+                  if time.monotonic()>=deadline:raise RuntimeError('Génération encore en cours : le pilotage fera le rattrapage')
+                  print('Attente de la conclusion de la génération',run_id,flush=True)
+                  time.sleep(5)
+              src=Path(os.environ['RUNNER_TEMP'])/'podcast-france'
+              src.mkdir(parents=True,exist_ok=True)
+              subprocess.run(['gh','run','download',run_id,'--repo',repo,'--name','Podcast-France-V2','--dir',str(src)],check=True,timeout=90)
+              for name in ('episode.mp3','donnees-france.json','controle-editorial-france.json'):
+                  f=src/name
+                  if not f.is_file() or f.stat().st_size==0:raise ValueError('Artefact incomplet : '+name)
+              # Format conservé pour le générateur RSS existant.
+              metadata={'conclusion':run['conclusion'],'headBranch':run['head_branch'],'displayTitle':run['display_title'],'createdAt':run['created_at'],'headSha':run['head_sha']}
+              (src/'run.json').write_text(json.dumps(metadata),encoding='utf-8')
+              (src/'run-id.txt').write_text(run_id+'\n',encoding='utf-8')
+              (src/'date.txt').write_text(run['created_at']+'\n',encoding='utf-8')
+              print('Artefact officiel récupéré :',run_id,flush=True)
+          if __name__=='__main__':main()
+          PY
 
       - name: Installer les outils de publication
         uses: actions/setup-python@v6
@@ -54,6 +119,7 @@ jobs:
           fi
 
       - name: Creer le flux RSS et conserver 30 episodes
+        id: episode
         run: |
           python <<'PY'
           import os, json, shutil, subprocess
@@ -80,6 +146,7 @@ jobs:
           created=datetime.fromisoformat(run['createdAt'].replace('Z','+00:00')).astimezone(paris)
           if os.environ.get('GITHUB_REPOSITORY')!='guillaumesimorre09-jpg/reveil-sports-france': raise ValueError('Mauvais dépôt')
           if not (run['conclusion']=='success' and run['headBranch']=='main' and run['displayTitle'].startswith('France diffusion — ') and control.get('publication_autorisee') is True and control.get('version_programme') in ('France V16','France V17') and str(control.get('run_id'))==(src/'run-id.txt').read_text().strip()): raise ValueError('Artefact privé, ancien ou non autorisé')
+          if control.get('depot')!=os.environ['GITHUB_REPOSITORY'] or control.get('commit')!=run.get('headSha'): raise ValueError('Artefact provenant d’un autre dépôt ou commit')
           if not (now.date()==stamp.date()==created.date() and walltime(6,30)<=created.time() and walltime(6,30)<=stamp.time() and walltime(6,30)<=now.time() and created<=stamp<=now): raise ValueError('Date ou heure officielle invalide : pas de publication')
           day=stamp.date()
           name = day.isoformat()
@@ -145,6 +212,7 @@ jobs:
           ET.ElementTree(root).write(site/'feed.xml',encoding='utf-8',xml_declaration=True)
           (site/'index.html').write_text('<!doctype html><html lang="fr"><meta charset="utf-8"><title>Le Réveil Sports France</title><h1>Le Réveil Sports France</h1><p>Journal sportif quotidien.</p><p><a href="feed.xml">Flux RSS du podcast</a></p></html>',encoding='utf-8')
           print('Flux RSS prêt :', len(channel.findall('item')), 'épisode(s)')
+          with open(os.environ['GITHUB_OUTPUT'],'a',encoding='utf-8') as out:out.write('day='+name+'\n')
           PY
 
       - name: Enregistrer les episodes dans le depot
@@ -165,6 +233,7 @@ jobs:
   publier:
     needs: preparer
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       pages: write
       id-token: write
@@ -175,3 +244,44 @@ jobs:
       - name: Publier sur GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
+
+
+      - name: Verifier le flux RSS public apres publication
+        timeout-minutes: 4
+        env:
+          EPISODE_DAY: ${{ needs.preparer.outputs.episode_day }}
+        run: |
+          python3 <<'PY'
+          import os, time, re
+          from datetime import date
+          from urllib.request import Request, urlopen
+          import xml.etree.ElementTree as ET
+          BASE='https://guillaumesimorre09-jpg.github.io/reveil-sports-france/'
+          def feed_ok(content,day):
+              channel=ET.fromstring(content).find('channel')
+              if channel is None:return False
+              matches=[i for i in channel.findall('item') if i.findtext('guid')=='reveil-sports-france-'+day]
+              if len(matches)!=1:return False
+              e=matches[0].find('enclosure')
+              return e is not None and e.get('url')==BASE+'episodes/'+day+'.mp3' and e.get('length','').isdigit() and int(e.get('length','0'))>0 and e.get('type')=='audio/mpeg'
+          def main():
+              day=os.environ['EPISODE_DAY']
+              if not re.fullmatch(r'\d{4}-\d{2}-\d{2}',day):raise ValueError('Date source absente')
+              date.fromisoformat(day)
+              # Revalidation bornée : le succès Pages ne prouve pas immédiatement la visibilité RSS.
+              deadline=time.monotonic()+150
+              while True:
+                  try:
+                      request=Request(BASE+'feed.xml?controle='+str(int(time.time())),headers={'Cache-Control':'no-cache','Pragma':'no-cache','User-Agent':'ReveilSportsFrance-Verification/17.10'})
+                      with urlopen(request,timeout=10) as response:
+                          if feed_ok(response.read(),day):
+                              msg='Épisode du '+day+' confirmé une seule fois dans le RSS public.'
+                              print(msg,flush=True)
+                              with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as f:f.write(msg+'\n')
+                              return
+                  except (OSError,ValueError,ET.ParseError) as exc:print('Flux temporairement non vérifiable :',type(exc).__name__,flush=True)
+                  if time.monotonic()>=deadline:break
+                  time.sleep(10)
+              raise RuntimeError('Publication Pages effectuée mais épisode non confirmé dans le RSS ; le pilotage retentera la publication si nécessaire.')
+          if __name__=='__main__':main()
+          PY
