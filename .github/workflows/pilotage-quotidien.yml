@@ -11,7 +11,13 @@ on:
       timezone: 'Europe/Paris'
     - cron: '7 7 * * *'
       timezone: 'Europe/Paris'
+    - cron: '22 7 * * *'
+      timezone: 'Europe/Paris'
     - cron: '37 7 * * *'
+      timezone: 'Europe/Paris'
+    - cron: '52 7 * * *'
+      timezone: 'Europe/Paris'
+    - cron: '2 8 * * *'
       timezone: 'Europe/Paris'
     - cron: '17 8 * * *'
       timezone: 'Europe/Paris'
@@ -97,7 +103,8 @@ jobs:
                       return 'wait', 'Publication réussie : délai laissé à GitHub Pages et à son cache.'
                   if any(recent(r, now, RETRY_GRACE) for r in valid_pub):
                       return 'wait', 'Dernière tentative de publication trop récente.'
-                  if sum(r.get('event') == 'workflow_dispatch' for r in valid_pub) >= MAX_PUBLICATION_RETRIES:
+                  # La transmission directe ne consomme pas les trois rattrapages.
+                  if sum(r.get('event') == 'workflow_dispatch' and not r.get('displayTitle','').startswith('France publication — directe — ') for r in valid_pub) >= MAX_PUBLICATION_RETRIES:
                       return 'blocked', 'Limite de trois rattrapages de publication atteinte ; vérifier les journaux.'
                   return 'publish', 'Audio officiel déjà réussi : publication seule, sans nouvel appel Gemini.'
               # If the runner list is empty or failed, check the committed site as well.
@@ -221,6 +228,10 @@ jobs:
                       workflow=GEN if action=='generate' else PUB
                       cmd=['gh','workflow','run',workflow,'--repo',repo,'--ref','main']
                       if action=='generate':cmd+=['-f','publier=true']
+                      else:
+                          # Récupérer exactement l'audio officiel déjà réussi.
+                          source=max((r for r in latest_gen if r['conclusion']=='success'),key=lambda r:stamp(r['createdAt']))
+                          cmd+=['-f','source_run_id='+str(source['databaseId']),'-f','origine=rattrapage']
                       subprocess.run(cmd,check=True,timeout=45)
                       log_summary(now,'déclenché',detail+' Le prochain contrôle vérifiera le résultat, sans attente prolongée.',latest_gen,latest_pub)
                   else:
